@@ -1075,14 +1075,8 @@ namespace Survey_Certification_App.Controllers
                     return Conflict(new { message = $"{value} is already used by another checkpoint in this job.", duplicate = true });
             }
 
-            // "Not decided" checkpoint: the letter typed decides the procedure.
-            if (!isVisual && !isSample)
-            {
-                var toVisual = value.StartsWith("V");
-                checkpoint.VisualCheck = toVisual ? "V" : "-";
-                checkpoint.SamplingCheck = toVisual ? "-" : "S";
-            }
-
+            // The number never changes the category. A "Not decided" checkpoint
+            // stays Not decided until the surveyor taps S or V.
             checkpoint.Sample_No = value;
             checkpoint.UpdatedByUserId = request.UpdatedByUserId ?? GetCurrentUserId();
             checkpoint.UpdatedAt = DateTime.UtcNow;
@@ -1117,9 +1111,19 @@ namespace Survey_Certification_App.Controllers
                 checkpoint.VisualCheck = "-";
                 checkpoint.Sample_No = SwitchProcedurePrefix(checkpoint.Sample_No, toVisual: false);
             }
+            else if (type is "notdecided" or "not decided" or "none")
+            {
+                // Back to "Not decided". A typed number (S05 / V05) is kept; a
+                // bare S / V prefix is cleared.
+                checkpoint.SamplingCheck = "-";
+                checkpoint.VisualCheck = "-";
+                var current = (checkpoint.Sample_No ?? string.Empty).Trim().ToUpperInvariant();
+                if (current is "S" or "V")
+                    checkpoint.Sample_No = string.Empty;
+            }
             else
             {
-                return BadRequest("ProcedureType must be Visual or Sample.");
+                return BadRequest("ProcedureType must be Visual, Sample or NotDecided.");
             }
 
             checkpoint.UpdatedByUserId = request.UpdatedByUserId ?? GetCurrentUserId();
