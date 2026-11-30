@@ -1037,6 +1037,21 @@ namespace Survey_Certification_App.Controllers
                 return NotFound(new { message = "IHM checkpoint not found." });
 
             var value = (request?.SampleNo ?? string.Empty).Trim().ToUpperInvariant();
+
+            // Blank clears the number: decided checkpoints go back to just their
+            // prefix (S / V), "Not decided" ones to no number at all.
+            if (value.Length == 0)
+            {
+                checkpoint.Sample_No = IsVisualCheckpoint(checkpoint.VisualCheck)
+                    ? "V"
+                    : IsSampleCheckpoint(checkpoint.SamplingCheck) ? "S" : string.Empty;
+                checkpoint.UpdatedByUserId = request?.UpdatedByUserId ?? GetCurrentUserId();
+                checkpoint.UpdatedAt = DateTime.UtcNow;
+                await _db.SaveChangesAsync();
+                await SyncCheckpointLabelsAsync(checkpoint.SurveyJobId);
+                return Ok(ToCheckpointDto(checkpoint));
+            }
+
             if (!System.Text.RegularExpressions.Regex.IsMatch(value, "^[SV]\\d+$"))
                 return BadRequest(new { message = "Enter S or V followed by a number, e.g. S01 or V01." });
 
