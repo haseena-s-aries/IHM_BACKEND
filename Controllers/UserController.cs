@@ -242,7 +242,7 @@ namespace Survey_Certification_App.Controllers
 
             try
             {
-                user = await _db.users.FirstOrDefaultAsync(u => u.Email == email);
+                user = await _db.users.FirstOrDefaultAsync(u => u.Email.ToLower() == email);
             }
             catch (Exception ex)
             {
@@ -253,11 +253,21 @@ namespace Survey_Certification_App.Controllers
                 });
             }
 
+            // Clear, user-facing login messages. "code" lets apps show a
+            // matching title/icon without parsing the text.
             if (user == null)
-                return Unauthorized(new { message = "Invalid Email Id" });
+                return Unauthorized(new
+                {
+                    code = "user_not_found",
+                    message = "No account found with this email. Please check the email or register first."
+                });
 
             if (user.IsRejected)
-                return Unauthorized(new { message = "Your account has been rejected. Please contact admin." });
+                return Unauthorized(new
+                {
+                    code = "account_rejected",
+                    message = "Your registration was not approved. Please contact your administrator."
+                });
 
             bool isPasswordValid;
 
@@ -267,17 +277,25 @@ namespace Survey_Certification_App.Controllers
             }
             catch
             {
-                return StatusCode(500, new
-                {
-                    message = "Invalid stored password hash. Please reset password."
-                });
+                // The saved password is not in a valid format (e.g. an old or
+                // imported account). To the user this is simply a password
+                // that cannot be accepted; resetting it fixes the account.
+                isPasswordValid = false;
             }
 
             if (!isPasswordValid)
-                return Unauthorized(new { message = "Invalid Password" });
+                return Unauthorized(new
+                {
+                    code = "wrong_password",
+                    message = "Incorrect password. Please try again, or use Forgot Password to set a new one."
+                });
 
             if (!user.IsApproved)
-                return Unauthorized(new { message = "Your account is pending admin approval." });
+                return Unauthorized(new
+                {
+                    code = "pending_approval",
+                    message = "Your account is waiting for admin approval. You can log in once it has been approved."
+                });
 
             var effectiveRole = !string.IsNullOrWhiteSpace(user.RoleName)
                 ? user.RoleName.Trim()

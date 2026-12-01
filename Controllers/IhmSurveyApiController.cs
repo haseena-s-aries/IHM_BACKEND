@@ -1741,10 +1741,14 @@ namespace Survey_Certification_App.Controllers
                 });
             }
 
+            // Only real area-layout uploads. Photos of checkpoints removed by an
+            // Excel re-import keep their area id with no checkpoint, and must not
+            // be shown as the area's layout.
             var areaLayout = await _db.IhmSamplingPhotos
                 .Where(x => x.SurveyJobId == jobId &&
                             x.IhmCheckpointId == null &&
-                            x.IhmAreaId == areaId)
+                            x.IhmAreaId == areaId &&
+                            x.Caption == "Area layout")
                 .OrderByDescending(x => x.UploadedAt)
                 .Select(x => new
                 {
@@ -1813,7 +1817,8 @@ namespace Survey_Certification_App.Controllers
             var result = areaIds.Select(areaId =>
             {
                 var machinery = machineryLayouts.FirstOrDefault(x => IsAssigned(x, areaId));
-                var areaLayout = layoutPhotos.FirstOrDefault(x => x.IhmAreaId == areaId);
+                var areaLayout = layoutPhotos.FirstOrDefault(x =>
+                    x.IhmAreaId == areaId && x.Caption == "Area layout");
 
                 object[] layouts;
                 if (machinery != null)
