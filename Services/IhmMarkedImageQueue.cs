@@ -67,6 +67,8 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await RequeueInterruptedAsync(stoppingToken);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             await _signal.WaitAsync(stoppingToken);
@@ -109,6 +111,63 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                 }
             }
         }
+    }
+
+    // A generation still marked "Processing" when the server starts was cut
+    // off by a restart/recycle (the queue lives in memory). Mark it failed and
+    // queue it again, so it does not show "Processing" forever.
+    private async Task RequeueInterruptedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stuck = await db.IhmMarkedImageMetadata
+                .Where(x => x.Status == IhmMarkedImageStatus.Processing)
+                .ToListAsync(cancellationToken);
+            if (stuck.Count == 0)
+                return;
+
+            foreach (var row in stuck)
+            {
+                row.Status = IhmMarkedImageStatus.Failed;
+                row.ErrorMessage = "Interrupted by a server restart. Re-queued.";
+                row.UpdatedAtUtc = DateTime.UtcNow;
+            }
+            await db.SaveChangesAsync(cancellationToken);
+
+            foreach (var job in stuck.Select(x => new { x.SurveyJobId, x.SectionType }).Distinct())
+                Queue(job.SurveyJobId, job.SectionType, force: true);
+
+            _logger.LogInformation("Re-queued {Count} interrupted marked image generation(s).", stuck.Count);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not re-queue interrupted marked image generations.");
+        }
+    }
+
+    private static async Task MarkStuckAsFailedAsync(
+        ApplicationDbContext db,
+        int jobId,
+        IhmMarkedImageSectionType sectionType,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var rows = await db.IhmMarkedImageMetadata
+            .Where(x => x.SurveyJobId == jobId &&
+                        x.SectionType == sectionType &&
+                        x.Status == IhmMarkedImageStatus.Processing)
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
+            return;
+        foreach (var row in rows)
+        {
+            row.Status = IhmMarkedImageStatus.Failed;
+            row.ErrorMessage = reason;
+            row.UpdatedAtUtc = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     private static void DeleteMatchingFilesExcept(
@@ -183,7 +242,8 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             gaLayout = await db.IhmSamplingPhotos
                 .Where(x => x.SurveyJobId == item.JobId &&
                             x.IhmAreaId != null &&
-                            x.IhmCheckpointId == null)
+                            x.IhmCheckpointId == null &&
+                            x.Caption == "Area layout")
                 .OrderBy(x => x.IhmAreaId)
                 .ThenByDescending(x => x.UploadedAt)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -204,191 +264,196 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             if (gaLayout == null)
             {
                 _logger.LogInformation("No common or area layout uploaded. Skipping Appendix 4 marked image generation. jobId={JobId}", item.JobId);
+                await MarkStuckAsFailedAsync(db, item.JobId, IhmMarkedImageSectionType.Appendix4,
+                    "No GA, area or machinery layout uploaded.", cancellationToken);
                 return;
             }
+        }
 
-            var sourcePhysicalPath = ResolveWebPath(env, gaLayout.FilePath);
-            var sourceModifiedUtc = File.Exists(sourcePhysicalPath)
-                ? File.GetLastWriteTimeUtc(sourcePhysicalPath)
-                : (DateTime?)null;
+        // Generate for whichever layout was found. (Before, everything below
+        // sat inside the "no GA layout" branch, so jobs WITH a GA layout -
+        // typically older jobs - never generated and stayed "Processing".)
+        var sourcePhysicalPath = ResolveWebPath(env, gaLayout.FilePath);
+        var sourceModifiedUtc = File.Exists(sourcePhysicalPath)
+            ? File.GetLastWriteTimeUtc(sourcePhysicalPath)
+            : (DateTime?)null;
 
-            var markerPayload = await BuildAppendix4MarkerPayload(db, item.JobId, cancellationToken);
-            var markerHash = ComputeHash(markerPayload);
+        var markerPayload = await BuildAppendix4MarkerPayload(db, item.JobId, cancellationToken);
+        var markerHash = ComputeHash(markerPayload);
 
-            var metadata = await db.IhmMarkedImageMetadata.FirstOrDefaultAsync(x =>
-                x.SurveyJobId == item.JobId &&
-                x.SectionType == IhmMarkedImageSectionType.Appendix4 &&
-                x.SourceImagePath == gaLayout.FilePath,
-                cancellationToken);
+        var metadata = await db.IhmMarkedImageMetadata.FirstOrDefaultAsync(x =>
+            x.SurveyJobId == item.JobId &&
+            x.SectionType == IhmMarkedImageSectionType.Appendix4 &&
+            x.SourceImagePath == gaLayout.FilePath,
+            cancellationToken);
 
-            if (metadata != null &&
-                !item.Force &&
-                metadata.Status == IhmMarkedImageStatus.Completed &&
-                metadata.SourceImageLastModifiedUtc == sourceModifiedUtc &&
-                metadata.MarkerDataHash == markerHash &&
-                !string.IsNullOrWhiteSpace(metadata.GeneratedImagePath) &&
-                File.Exists(ResolveWebPath(env, metadata.GeneratedImagePath)))
+        if (metadata != null &&
+            !item.Force &&
+            metadata.Status == IhmMarkedImageStatus.Completed &&
+            metadata.SourceImageLastModifiedUtc == sourceModifiedUtc &&
+            metadata.MarkerDataHash == markerHash &&
+            !string.IsNullOrWhiteSpace(metadata.GeneratedImagePath) &&
+            File.Exists(ResolveWebPath(env, metadata.GeneratedImagePath)))
+        {
+            _logger.LogInformation(
+                "Marked image already current. jobId={JobId} section=Appendix4 path={Path}",
+                item.JobId,
+                metadata.GeneratedImagePath
+            );
+            return;
+        }
+
+        metadata ??= new IhmMarkedImageMetadata
+        {
+            SurveyJobId = item.JobId,
+            SectionType = IhmMarkedImageSectionType.Appendix4,
+            SourceImagePath = gaLayout.FilePath,
+            CreatedAtUtc = DateTime.UtcNow
+        };
+
+        metadata.Status = IhmMarkedImageStatus.Processing;
+        metadata.SourceImageLastModifiedUtc = sourceModifiedUtc;
+        metadata.MarkerDataHash = markerHash;
+        metadata.LastQueuedAtUtc = DateTime.UtcNow;
+        metadata.UpdatedAtUtc = DateTime.UtcNow;
+        metadata.ErrorMessage = null;
+
+        if (metadata.Id == 0)
+            db.IhmMarkedImageMetadata.Add(metadata);
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            var reportFolder = Path.Combine(
+                env.WebRootPath,
+                "reports",
+                "ihm",
+                item.JobId.ToString()
+            );
+
+            var generatedFolder = Path.Combine(reportFolder, "generated-images");
+            Directory.CreateDirectory(generatedFolder);
+
+            var inputJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-input.json");
+            var placementJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-placements.json");
+            var outputImagePhysicalPath = Path.Combine(
+                generatedFolder,
+                $"appendix4-ga-marker-map-{markerHash[..16]}.png"
+            );
+
+            await File.WriteAllTextAsync(inputJsonPath, markerPayload, cancellationToken);
+
+            var scriptPath = Path.Combine(
+                env.ContentRootPath,
+                "PythonServices",
+                "generate_ga_marker_map.py"
+            );
+
+            var pythonExe = File.Exists(Path.Combine(env.ContentRootPath, ".venv", "Scripts", "python.exe"))
+                ? Path.Combine(env.ContentRootPath, ".venv", "Scripts", "python.exe")
+                : File.Exists(Path.Combine(env.ContentRootPath, "venv", "Scripts", "python.exe"))
+                    ? Path.Combine(env.ContentRootPath, "venv", "Scripts", "python.exe")
+                    : "python";
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = pythonExe,
+                Arguments = $"\"{scriptPath}\" \"{inputJsonPath}\" \"{outputImagePhysicalPath}\" \"{placementJsonPath}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            var userPythonPackages = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Python", "Python314", "site-packages");
+            if (Directory.Exists(userPythonPackages))
+                startInfo.Environment["PYTHONPATH"] = userPythonPackages;
+
+            using var process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Unable to start GA map generator.");
+
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorBuilder = new StringBuilder();
+            process.ErrorDataReceived += (_, args) =>
+            {
+                if (args.Data == null)
+                    return;
+
+                errorBuilder.AppendLine(args.Data);
+                _logger.LogInformation(
+                    "Appendix4 Python log. jobId={JobId} {Line}",
+                    item.JobId,
+                    args.Data
+                );
+            };
+            process.BeginErrorReadLine();
+
+            await process.WaitForExitAsync(cancellationToken);
+            process.WaitForExit();
+
+            var output = await outputTask;
+            var error = errorBuilder.ToString();
+
+            if (!string.IsNullOrWhiteSpace(output) || !string.IsNullOrWhiteSpace(error))
             {
                 _logger.LogInformation(
-                    "Marked image already current. jobId={JobId} section=Appendix4 path={Path}",
+                    "Appendix4 Python diagnostic output. jobId={JobId} stdout={Stdout} stderr={Stderr}",
                     item.JobId,
-                    metadata.GeneratedImagePath
+                    TruncateGeneratorLog(output),
+                    TruncateGeneratorLog(error)
                 );
-                return;
             }
 
-            metadata ??= new IhmMarkedImageMetadata
-            {
-                SurveyJobId = item.JobId,
-                SectionType = IhmMarkedImageSectionType.Appendix4,
-                SourceImagePath = gaLayout.FilePath,
-                CreatedAtUtc = DateTime.UtcNow
-            };
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? output : error);
 
-            metadata.Status = IhmMarkedImageStatus.Processing;
-            metadata.SourceImageLastModifiedUtc = sourceModifiedUtc;
-            metadata.MarkerDataHash = markerHash;
-            metadata.LastQueuedAtUtc = DateTime.UtcNow;
+            metadata.GeneratedImagePath =
+                $"/reports/ihm/{item.JobId}/generated-images/{Path.GetFileName(outputImagePhysicalPath)}";
+            metadata.Status = IhmMarkedImageStatus.Completed;
+            metadata.GeneratedAtUtc = DateTime.UtcNow;
             metadata.UpdatedAtUtc = DateTime.UtcNow;
             metadata.ErrorMessage = null;
 
-            if (metadata.Id == 0)
-                db.IhmMarkedImageMetadata.Add(metadata);
+            await db.SaveChangesAsync(cancellationToken);
+
+            DeleteMatchingFilesExcept(
+                generatedFolder,
+                "appendix4-ga-marker-map-*.png",
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                Path.GetFileName(outputImagePhysicalPath)
+                }
+            );
+
+            DeleteMatchingFilesExcept(
+                generatedFolder,
+                "appendix4-*.tmp",
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            );
+
+            _logger.LogInformation(
+                "Completed marked image generation. jobId={JobId} section=Appendix4 elapsed_ms={ElapsedMs} path={Path}",
+                item.JobId,
+                sw.ElapsedMilliseconds,
+                metadata.GeneratedImagePath
+            );
+        }
+        catch (Exception ex)
+        {
+            metadata.Status = IhmMarkedImageStatus.Failed;
+            metadata.RetryCount += 1;
+            metadata.ErrorMessage = TruncateGeneratorLog(ex.ToString(), 3900);
+            metadata.UpdatedAtUtc = DateTime.UtcNow;
 
             await db.SaveChangesAsync(cancellationToken);
 
-            try
-            {
-                var reportFolder = Path.Combine(
-                    env.WebRootPath,
-                    "reports",
-                    "ihm",
-                    item.JobId.ToString()
-                );
-
-                var generatedFolder = Path.Combine(reportFolder, "generated-images");
-                Directory.CreateDirectory(generatedFolder);
-
-                var inputJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-input.json");
-                var placementJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-placements.json");
-                var outputImagePhysicalPath = Path.Combine(
-                    generatedFolder,
-                    $"appendix4-ga-marker-map-{markerHash[..16]}.png"
-                );
-
-                await File.WriteAllTextAsync(inputJsonPath, markerPayload, cancellationToken);
-
-                var scriptPath = Path.Combine(
-                    env.ContentRootPath,
-                    "PythonServices",
-                    "generate_ga_marker_map.py"
-                );
-
-                var pythonExe = File.Exists(Path.Combine(env.ContentRootPath, ".venv", "Scripts", "python.exe"))
-                    ? Path.Combine(env.ContentRootPath, ".venv", "Scripts", "python.exe")
-                    : File.Exists(Path.Combine(env.ContentRootPath, "venv", "Scripts", "python.exe"))
-                        ? Path.Combine(env.ContentRootPath, "venv", "Scripts", "python.exe")
-                        : "python";
-
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = pythonExe,
-                    Arguments = $"\"{scriptPath}\" \"{inputJsonPath}\" \"{outputImagePhysicalPath}\" \"{placementJsonPath}\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                var userPythonPackages = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Python", "Python314", "site-packages");
-                if (Directory.Exists(userPythonPackages))
-                    startInfo.Environment["PYTHONPATH"] = userPythonPackages;
-
-                using var process = Process.Start(startInfo)
-                    ?? throw new InvalidOperationException("Unable to start GA map generator.");
-
-                var outputTask = process.StandardOutput.ReadToEndAsync();
-                var errorBuilder = new StringBuilder();
-                process.ErrorDataReceived += (_, args) =>
-                {
-                    if (args.Data == null)
-                        return;
-
-                    errorBuilder.AppendLine(args.Data);
-                    _logger.LogInformation(
-                        "Appendix4 Python log. jobId={JobId} {Line}",
-                        item.JobId,
-                        args.Data
-                    );
-                };
-                process.BeginErrorReadLine();
-
-                await process.WaitForExitAsync(cancellationToken);
-                process.WaitForExit();
-
-                var output = await outputTask;
-                var error = errorBuilder.ToString();
-
-                if (!string.IsNullOrWhiteSpace(output) || !string.IsNullOrWhiteSpace(error))
-                {
-                    _logger.LogInformation(
-                        "Appendix4 Python diagnostic output. jobId={JobId} stdout={Stdout} stderr={Stderr}",
-                        item.JobId,
-                        TruncateGeneratorLog(output),
-                        TruncateGeneratorLog(error)
-                    );
-                }
-
-                if (process.ExitCode != 0)
-                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? output : error);
-
-                metadata.GeneratedImagePath =
-                    $"/reports/ihm/{item.JobId}/generated-images/{Path.GetFileName(outputImagePhysicalPath)}";
-                metadata.Status = IhmMarkedImageStatus.Completed;
-                metadata.GeneratedAtUtc = DateTime.UtcNow;
-                metadata.UpdatedAtUtc = DateTime.UtcNow;
-                metadata.ErrorMessage = null;
-
-                await db.SaveChangesAsync(cancellationToken);
-
-                DeleteMatchingFilesExcept(
-                    generatedFolder,
-                    "appendix4-ga-marker-map-*.png",
-                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                    Path.GetFileName(outputImagePhysicalPath)
-                    }
-                );
-
-                DeleteMatchingFilesExcept(
-                    generatedFolder,
-                    "appendix4-*.tmp",
-                    new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                );
-
-                _logger.LogInformation(
-                    "Completed marked image generation. jobId={JobId} section=Appendix4 elapsed_ms={ElapsedMs} path={Path}",
-                    item.JobId,
-                    sw.ElapsedMilliseconds,
-                    metadata.GeneratedImagePath
-                );
-            }
-            catch (Exception ex)
-            {
-                metadata.Status = IhmMarkedImageStatus.Failed;
-                metadata.RetryCount += 1;
-                metadata.ErrorMessage = TruncateGeneratorLog(ex.ToString(), 3900);
-                metadata.UpdatedAtUtc = DateTime.UtcNow;
-
-                await db.SaveChangesAsync(cancellationToken);
-
-                _logger.LogError(
-                    ex,
-                    "Failed marked image generation. jobId={JobId} section=Appendix4",
-                    item.JobId
-                );
-            }
+            _logger.LogError(
+                ex,
+                "Failed marked image generation. jobId={JobId} section=Appendix4",
+                item.JobId
+            );
         }
     }
 
@@ -411,7 +476,8 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             gaLayout = await db.IhmSamplingPhotos
                 .Where(x => x.SurveyJobId == jobId &&
                             x.IhmAreaId != null &&
-                            x.IhmCheckpointId == null)
+                            x.IhmCheckpointId == null &&
+                            x.Caption == "Area layout")
                 .OrderBy(x => x.IhmAreaId)
                 .ThenByDescending(x => x.UploadedAt)
                 .Select(x => x.FilePath)
@@ -444,7 +510,8 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
         var areaLayouts = await db.IhmSamplingPhotos
             .Where(x => x.SurveyJobId == jobId &&
                         x.IhmAreaId != null &&
-                        x.IhmCheckpointId == null)
+                        x.IhmCheckpointId == null &&
+                        x.Caption == "Area layout")
             .OrderBy(x => x.IhmAreaId)
             .Select(x => new
             {
