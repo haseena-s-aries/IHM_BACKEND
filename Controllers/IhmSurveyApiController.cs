@@ -2335,6 +2335,22 @@ namespace Survey_Certification_App.Controllers
                     .ThenByDescending(x => x.UpdatedAtUtc)
                     .ToListAsync();
 
+                // Self-heal: a section that was never generated, or failed more
+                // than 10 minutes ago, is queued again when its status is
+                // viewed (the queue ignores duplicates while one is running).
+                foreach (var section in new[] { IhmMarkedImageSectionType.Appendix4, IhmMarkedImageSectionType.Hazardous })
+                {
+                    var latest = metadata
+                        .Where(x => x.SectionType == section)
+                        .OrderByDescending(x => x.UpdatedAtUtc)
+                        .FirstOrDefault();
+                    var shouldQueue = latest == null ||
+                        (latest.Status == IhmMarkedImageStatus.Failed &&
+                         latest.UpdatedAtUtc < DateTime.UtcNow.AddMinutes(-10));
+                    if (shouldQueue)
+                        _markedImageQueue.Queue(jobId, section, force: false);
+                }
+
                 var items = metadata.Select(x => new
                 {
                     x.SectionType,
