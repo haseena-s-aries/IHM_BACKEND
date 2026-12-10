@@ -41,6 +41,14 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
     {
         var key = $"{jobId}:{sectionType}";
 
+        _logger.LogInformation(
+            "Marked image queue request received. jobId={JobId} section={Section} force={Force} running={Running} queueLength={QueueLength}",
+            jobId,
+            sectionType,
+            force,
+            _running.ContainsKey(key),
+            _queue.Count);
+
         if (_running.ContainsKey(key))
         {
             _rerunAfterRunning[key] = new IhmMarkedImageQueueItem(jobId, sectionType, true);
@@ -75,12 +83,27 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                 continue;
 
             var key = $"{item.JobId}:{item.SectionType}";
+            IWebHostEnvironment? environmentForFailureLog = null;
+
+            _logger.LogInformation(
+                "Marked image worker dequeued item. jobId={JobId} section={Section} force={Force} queueLength={QueueLength}",
+                item.JobId,
+                item.SectionType,
+                item.Force,
+                _queue.Count);
 
             try
             {
                 using var scope = _scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 var env = scope.ServiceProvider.GetRequiredService<IWebHostEnvironment>();
+                environmentForFailureLog = env;
+
+                await AppendJobGenerationLogAsync(
+                    env,
+                    item.JobId,
+                    item.SectionType.ToString(),
+                    $"Worker dequeued item. force={item.Force}");
 
                 if (item.SectionType == IhmMarkedImageSectionType.Appendix4)
                     await GenerateAppendix4Async(db, env, item, stoppingToken);
@@ -96,10 +119,26 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                     item.JobId,
                     item.SectionType
                 );
+
+                if (environmentForFailureLog != null)
+                {
+                    await AppendJobGenerationLogAsync(
+                        environmentForFailureLog,
+                        item.JobId,
+                        item.SectionType.ToString(),
+                        $"Worker exception: {TruncateGeneratorLog(ex.ToString(), 3900)}");
+                }
             }
             finally
             {
                 _running.TryRemove(key, out _);
+
+                _logger.LogInformation(
+                    "Marked image worker released item. jobId={JobId} section={Section} rerunPending={RerunPending} queueLength={QueueLength}",
+                    item.JobId,
+                    item.SectionType,
+                    _rerunAfterRunning.ContainsKey(key),
+                    _queue.Count);
 
                 if (_rerunAfterRunning.TryRemove(key, out var rerunItem))
                 {
@@ -132,6 +171,32 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             {
                 // Best-effort cleanup only. Generation success should not fail because a stale file is locked.
             }
+        }
+    }
+
+    private static async Task AppendJobGenerationLogAsync(
+        IWebHostEnvironment env,
+        int jobId,
+        string section,
+        string message)
+    {
+        try
+        {
+            var logFolder = Path.Combine(
+                env.WebRootPath,
+                "reports",
+                "ihm",
+                jobId.ToString(),
+                "logs");
+
+            Directory.CreateDirectory(logFolder);
+            var logPath = Path.Combine(logFolder, $"marked-image-{section.ToLowerInvariant()}.log");
+            var line = $"{DateTime.UtcNow:O} [jobId={jobId}] [{section}] {message}{Environment.NewLine}";
+            await File.AppendAllTextAsync(logPath, line);
+        }
+        catch
+        {
+            // Diagnostics must never fail image generation.
         }
     }
 
@@ -170,11 +235,25 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
     {
         var sw = Stopwatch.StartNew();
 
+        await AppendJobGenerationLogAsync(
+            env,
+            item.JobId,
+            "Appendix4",
+            $"Generation started. force={item.Force}");
+
+        _logger.LogInformation(
+            "Appendix4 generation started. jobId={JobId} force={Force}",
+            item.JobId,
+            item.Force);
+
         var gaLayout = await db.IhmSamplingPhotos
     .Where(x => x.SurveyJobId == item.JobId &&
                 x.IhmAreaId == null &&
                 x.IhmCheckpointId == null &&
-                x.Caption == "Full GA layout")
+                x.Caption == "Full GA layout" &&
+                (x.FilePath.StartsWith("/uploads/ihm-ga-layouts/") ||
+                 x.FilePath.StartsWith("/uploads/ihm-area-layouts/") ||
+                 x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/")))
     .OrderByDescending(x => x.UploadedAt)
     .FirstOrDefaultAsync(cancellationToken);
 
@@ -183,11 +262,30 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             gaLayout = await db.IhmSamplingPhotos
                 .Where(x => x.SurveyJobId == item.JobId &&
                             x.IhmAreaId != null &&
-                            x.IhmCheckpointId == null)
+                            x.IhmCheckpointId == null &&
+                            (x.FilePath.StartsWith("/uploads/ihm-area-layouts/") ||
+                             x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/")))
                 .OrderBy(x => x.IhmAreaId)
                 .ThenByDescending(x => x.UploadedAt)
                 .FirstOrDefaultAsync(cancellationToken);
         }
+
+        _logger.LogInformation(
+            "Appendix4 layout selection completed. jobId={JobId} layoutId={LayoutId} filePath={FilePath} caption={Caption} areaId={AreaId} assignedAreaIds={AssignedAreaIds}",
+            item.JobId,
+            gaLayout?.Id,
+            gaLayout?.FilePath,
+            gaLayout?.Caption,
+            gaLayout?.IhmAreaId,
+            gaLayout?.AssignedAreaIds);
+
+        await AppendJobGenerationLogAsync(
+            env,
+            item.JobId,
+            "Appendix4",
+            gaLayout == null
+                ? "No valid layout selected."
+                : $"Layout selected. id={gaLayout.Id} filePath={gaLayout.FilePath} caption={gaLayout.Caption} areaId={gaLayout.IhmAreaId} assignedAreaIds={gaLayout.AssignedAreaIds}");
 
         if (gaLayout == null)
         {
@@ -197,23 +295,51 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                             x.IhmCheckpointId == null &&
                             x.Caption == "Machinery layout" &&
                             x.AssignedAreaIds != null &&
-                            x.AssignedAreaIds != "")
+                            x.AssignedAreaIds != "" &&
+                            x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/"))
                 .OrderBy(x => x.Id)
                 .FirstOrDefaultAsync(cancellationToken);
+        }
 
-            if (gaLayout == null)
-            {
-                _logger.LogInformation("No common or area layout uploaded. Skipping Appendix 4 marked image generation. jobId={JobId}", item.JobId);
+        if (gaLayout == null)
+        {
+                var staleMetadata = await db.IhmMarkedImageMetadata
+                    .FirstOrDefaultAsync(x =>
+                        x.SurveyJobId == item.JobId &&
+                        x.SectionType == IhmMarkedImageSectionType.Appendix4,
+                        cancellationToken);
+
+                if (staleMetadata != null)
+                {
+                    staleMetadata.Status = IhmMarkedImageStatus.Failed;
+                    staleMetadata.ErrorMessage =
+                        "Appendix4 generation skipped: no valid common, area, or assigned machinery layout was found.";
+                    staleMetadata.UpdatedAtUtc = DateTime.UtcNow;
+                    staleMetadata.LastQueuedAtUtc = DateTime.UtcNow;
+                    staleMetadata.RetryCount += 1;
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+
+                _logger.LogWarning(
+                    "No common, area, or assigned machinery layout found. Appendix4 generation skipped. jobId={JobId}",
+                    item.JobId);
                 return;
-            }
+        }
 
-            var sourcePhysicalPath = ResolveWebPath(env, gaLayout.FilePath);
+        var sourcePhysicalPath = ResolveWebPath(env, gaLayout.FilePath);
             var sourceModifiedUtc = File.Exists(sourcePhysicalPath)
                 ? File.GetLastWriteTimeUtc(sourcePhysicalPath)
                 : (DateTime?)null;
 
             var markerPayload = await BuildAppendix4MarkerPayload(db, item.JobId, cancellationToken);
             var markerHash = ComputeHash(markerPayload);
+
+            _logger.LogInformation(
+                "Appendix4 marker payload built. jobId={JobId} markerHash={MarkerHash} payloadBytes={PayloadBytes} sourceExists={SourceExists}",
+                item.JobId,
+                markerHash,
+                Encoding.UTF8.GetByteCount(markerPayload),
+                File.Exists(sourcePhysicalPath));
 
             var metadata = await db.IhmMarkedImageMetadata.FirstOrDefaultAsync(x =>
                 x.SurveyJobId == item.JobId &&
@@ -257,6 +383,18 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
 
             await db.SaveChangesAsync(cancellationToken);
 
+            await AppendJobGenerationLogAsync(
+                env,
+                item.JobId,
+                "Appendix4",
+                $"Metadata set to Processing. metadataId={metadata.Id} markerHash={markerHash}");
+
+            _logger.LogInformation(
+                "Appendix4 metadata set to Processing. jobId={JobId} metadataId={MetadataId} lastQueuedAtUtc={LastQueuedAtUtc}",
+                item.JobId,
+                metadata.Id,
+                metadata.LastQueuedAtUtc);
+
             try
             {
                 var reportFolder = Path.Combine(
@@ -271,6 +409,9 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
 
                 var inputJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-input.json");
                 var placementJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-placements.json");
+                var progressJsonPath = Path.Combine(generatedFolder, "appendix4-ga-map-progress.json");
+                if (File.Exists(progressJsonPath))
+                    File.Delete(progressJsonPath);
                 var outputImagePhysicalPath = Path.Combine(
                     generatedFolder,
                     $"appendix4-ga-marker-map-{markerHash[..16]}.png"
@@ -293,7 +434,7 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = pythonExe,
-                    Arguments = $"\"{scriptPath}\" \"{inputJsonPath}\" \"{outputImagePhysicalPath}\" \"{placementJsonPath}\"",
+                    Arguments = $"\"{scriptPath}\" \"{inputJsonPath}\" \"{outputImagePhysicalPath}\" \"{placementJsonPath}\" \"{progressJsonPath}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
@@ -307,6 +448,19 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
 
                 using var process = Process.Start(startInfo)
                     ?? throw new InvalidOperationException("Unable to start GA map generator.");
+
+                _logger.LogInformation(
+                    "Appendix4 Python process started. jobId={JobId} pid={Pid} executable={Executable} script={Script}",
+                    item.JobId,
+                    process.Id,
+                    pythonExe,
+                    scriptPath);
+
+                await AppendJobGenerationLogAsync(
+                    env,
+                    item.JobId,
+                    "Appendix4",
+                    $"Python process started. pid={process.Id} executable={pythonExe}");
 
                 var outputTask = process.StandardOutput.ReadToEndAsync();
                 var errorBuilder = new StringBuilder();
@@ -324,8 +478,32 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                 };
                 process.BeginErrorReadLine();
 
-                await process.WaitForExitAsync(cancellationToken);
-                process.WaitForExit();
+                try
+                {
+                    // Do not leave the metadata permanently stuck in
+                    // Processing if the Python generator hangs.
+                    await process.WaitForExitAsync(cancellationToken)
+                        .WaitAsync(TimeSpan.FromMinutes(10), cancellationToken);
+                    process.WaitForExit();
+                }
+                catch (TimeoutException)
+                {
+                    try
+                    {
+                        if (!process.HasExited)
+                            process.Kill(entireProcessTree: true);
+                    }
+                    catch (Exception killError)
+                    {
+                        _logger.LogWarning(
+                            killError,
+                            "Unable to stop timed-out Appendix4 Python process. jobId={JobId}",
+                            item.JobId);
+                    }
+
+                    throw new TimeoutException(
+                        "Appendix4 Python generation exceeded the 10-minute timeout.");
+                }
 
                 var output = await outputTask;
                 var error = errorBuilder.ToString();
@@ -342,6 +520,20 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
 
                 if (process.ExitCode != 0)
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? output : error);
+
+                await AppendJobGenerationLogAsync(
+                    env,
+                    item.JobId,
+                    "Appendix4",
+                    $"Python process completed. exitCode={process.ExitCode} outputExists={File.Exists(outputImagePhysicalPath)} placementsExists={File.Exists(placementJsonPath)} stdout={TruncateGeneratorLog(output)} stderr={TruncateGeneratorLog(error)}");
+
+                _logger.LogInformation(
+                    "Appendix4 Python process exited successfully. jobId={JobId} pid={Pid} elapsedMs={ElapsedMs} outputExists={OutputExists} placementsExists={PlacementsExists}",
+                    item.JobId,
+                    process.Id,
+                    sw.ElapsedMilliseconds,
+                    File.Exists(outputImagePhysicalPath),
+                    File.Exists(placementJsonPath));
 
                 metadata.GeneratedImagePath =
                     $"/reports/ihm/{item.JobId}/generated-images/{Path.GetFileName(outputImagePhysicalPath)}";
@@ -389,7 +581,6 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                     item.JobId
                 );
             }
-        }
     }
 
     private static async Task<string> BuildAppendix4MarkerPayload(
@@ -401,7 +592,10 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
     .Where(x => x.SurveyJobId == jobId &&
                 x.IhmAreaId == null &&
                 x.IhmCheckpointId == null &&
-                x.Caption == "Full GA layout")
+                x.Caption == "Full GA layout" &&
+                (x.FilePath.StartsWith("/uploads/ihm-ga-layouts/") ||
+                 x.FilePath.StartsWith("/uploads/ihm-area-layouts/") ||
+                 x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/")))
     .OrderByDescending(x => x.UploadedAt)
     .Select(x => x.FilePath)
     .FirstOrDefaultAsync(cancellationToken);
@@ -411,7 +605,9 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             gaLayout = await db.IhmSamplingPhotos
                 .Where(x => x.SurveyJobId == jobId &&
                             x.IhmAreaId != null &&
-                            x.IhmCheckpointId == null)
+                            x.IhmCheckpointId == null &&
+                            (x.FilePath.StartsWith("/uploads/ihm-area-layouts/") ||
+                             x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/")))
                 .OrderBy(x => x.IhmAreaId)
                 .ThenByDescending(x => x.UploadedAt)
                 .Select(x => x.FilePath)
@@ -426,7 +622,8 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
                             x.IhmCheckpointId == null &&
                             x.Caption == "Machinery layout" &&
                             x.AssignedAreaIds != null &&
-                            x.AssignedAreaIds != "")
+                            x.AssignedAreaIds != "" &&
+                            x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/"))
                 .OrderBy(x => x.Id)
                 .Select(x => x.FilePath)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -436,7 +633,8 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
             .Where(x => x.SurveyJobId == jobId &&
                         x.IhmAreaId == null &&
                         x.IhmCheckpointId == null &&
-                        x.Caption == "Machinery layout")
+                        x.Caption == "Machinery layout" &&
+                        x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/"))
             .OrderByDescending(x => x.UploadedAt)
             .Select(x => new { x.Id, x.FilePath, x.OriginalFileName, x.AssignedAreaIds })
             .ToListAsync(cancellationToken);
@@ -444,7 +642,9 @@ public class IhmMarkedImageQueue : BackgroundService, IIhmMarkedImageQueue
         var areaLayouts = await db.IhmSamplingPhotos
             .Where(x => x.SurveyJobId == jobId &&
                         x.IhmAreaId != null &&
-                        x.IhmCheckpointId == null)
+                        x.IhmCheckpointId == null &&
+                        (x.FilePath.StartsWith("/uploads/ihm-area-layouts/") ||
+                         x.FilePath.StartsWith("/uploads/ihm-machinery-layouts/")))
             .OrderBy(x => x.IhmAreaId)
             .Select(x => new
             {

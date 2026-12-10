@@ -20,6 +20,28 @@ def timing_log(event, **fields):
     print(f"APPENDIX4_TIMING {event} {suffix}", file=sys.stderr, flush=True)
 
 
+def write_progress(progress_path, completed, total, phase):
+    if not progress_path:
+        return
+    total = max(1, int(total or 1))
+    completed = max(0, min(int(completed), total))
+    payload = {
+        "completed": completed,
+        "total": total,
+        "percent": round(completed / total * 100, 1),
+        "phase": phase,
+        "updatedAtUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    try:
+        progress_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = progress_path.with_suffix(progress_path.suffix + ".tmp")
+        temporary_path.write_text(json.dumps(payload), encoding="utf-8")
+        temporary_path.replace(progress_path)
+    except OSError:
+        # Progress reporting must never interrupt image generation.
+        pass
+
+
 
 def resolve_web_path(web_path):
     value = str(web_path or "").strip()
@@ -243,7 +265,7 @@ def group_markers(marker_points, tolerance=6):
 
 def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                          obstacle_rects=None, content_integral=None,
-                         labels_outside=False):
+                         labels_outside=False, progress_callback=None):
     """Collision-aware joint label placement and orthogonal leader routing.
 
     Target (draw_x/draw_y) is immutable. A candidate consists of BOTH its
@@ -634,6 +656,8 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                    placed=len(placed), boxes=boxes_tried, routes=routes_tried,
                    collisions=collision_checks, found=int(best is not None),
                    seconds=f"{time.perf_counter()-t_marker_search:.3f}")
+        if progress_callback is not None:
+            progress_callback()
         return best
 
     # Resolve dense/long labels first, then allow a fresh ordering if blocked.
@@ -758,7 +782,8 @@ def marker_points_for_image(markers, image_width, image_height, outer_pad, y_off
 
 
 def render_with_dynamic_margins(base_image, marker_data, base_padding=180,
-                                max_padding=2400, padding_step=160):
+                                max_padding=2400, padding_step=160,
+                                progress_callback=None):
     """Render all callouts in outer white gutters, retrying with bigger gutters.
 
     Coordinates are always recalculated relative to the original image. A failed
@@ -781,6 +806,7 @@ def render_with_dynamic_margins(base_image, marker_data, base_padding=180,
                 obstacle_rects=detect_compartment_rects(base_image, pad),
                 content_integral=build_content_integral(canvas),
                 labels_outside=True,
+                progress_callback=progress_callback,
             )
             timing_log("padding_success", attempt=attempt, padding=pad,
                        seconds=f"{time.perf_counter()-t_attempt:.3f}",
@@ -801,7 +827,9 @@ def render_with_dynamic_margins(base_image, marker_data, base_padding=180,
     )
 
 
-def save_marked_layout(source_path, markers, output_path, outer_pad=120):
+def save_marked_layout(source_path, markers, output_path, outer_pad=120,
+                       progress_callback=None):
+    t_save = time.perf_counter()
     base_image = Image.open(source_path).convert("RGB")
     image_width, image_height = base_image.size
 
@@ -819,10 +847,29 @@ def save_marked_layout(source_path, markers, output_path, outer_pad=120):
         image_height = int(image_height * scale)
         base_image = base_image.resize((image_width, image_height), Image.Resampling.LANCZOS)
 
-    marked_image = render_with_dynamic_margins(base_image, markers, base_padding=outer_pad)
+    marked_image = render_with_dynamic_margins(
+        base_image, markers, base_padding=outer_pad,
+        progress_callback=progress_callback
+    )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    marked_image.save(output_path, dpi=(300, 300), quality=95)
+    # PNG compression changes file size, not rendered pixels. Level 1 avoids
+    # spending most of the generation time compressing large layout images.
+    marked_image.save(
+        output_path,
+        format="PNG",
+        dpi=(300, 300),
+        compress_level=1,
+        optimize=False,
+    )
+    timing_log(
+        "layout_saved",
+        source=source_path.name,
+        output=output_path.name,
+        markers=len(markers),
+        size=f"{marked_image.width}x{marked_image.height}",
+        seconds=f"{time.perf_counter()-t_save:.3f}",
+    )
 
 
 def main():
@@ -833,9 +880,11 @@ def main():
     input_json = Path(sys.argv[1])
     output_image = Path(sys.argv[2])
     placement_json = Path(sys.argv[3])
+    progress_json = Path(sys.argv[4]) if len(sys.argv) >= 5 else None
 
     t_main = time.perf_counter()
     data = json.loads(input_json.read_text(encoding="utf-8"))
+    write_progress(progress_json, 0, 1, "Loading layout data")
     print("APPENDIX4: input loaded", file=sys.stderr, flush=True)
 
     # Area-only uploads do not have a separate common GA file. In that case,
@@ -892,6 +941,24 @@ def main():
     machinery_layouts = data.get("machineryLayouts") or []
     if not machinery_layouts and data.get("machineryLayout"):
         machinery_layouts = [{"filePath": data.get("machineryLayout")}]
+    expected_layouts = 1 + len(machinery_layouts) + len(area_layouts)
+    completed_layouts = 0
+    marker_progress_total = max(1, len(markers))
+    marker_progress_done = [0]
+    total_progress_units = expected_layouts + marker_progress_total
+
+    def report_marker_progress():
+        marker_progress_done[0] = min(marker_progress_done[0] + 1, marker_progress_total)
+        total_units = expected_layouts + marker_progress_total
+        completed_units = completed_layouts + marker_progress_done[0]
+        write_progress(
+            progress_json,
+            completed_units,
+            total_units,
+            "Placing marker labels",
+        )
+
+    write_progress(progress_json, completed_layouts, total_progress_units, "Preparing layouts")
     for layout in area_layouts:
         area_id = layout.get("ihmAreaId")
         if area_id is not None:
@@ -956,7 +1023,12 @@ def main():
             continue
         print(f"APPENDIX4: generating machinery file={index} markers={len(machinery_markers)}", file=sys.stderr, flush=True)
         machinery_output = output_image.parent / f"appendix4-machinery-{index}-marked.png"
-        save_marked_layout(machinery_path, machinery_markers, machinery_output, outer_pad)
+        save_marked_layout(
+            machinery_path, machinery_markers, machinery_output, outer_pad,
+            progress_callback=report_marker_progress,
+        )
+        completed_layouts += 1
+        write_progress(progress_json, completed_layouts + marker_progress_done[0], total_progress_units, f"Generated machinery layout {index}")
         generated_layouts.append({
             "kind": "machinery",
             "title": "MACHINERY LAYOUT - MARKED CHECKPOINTS",
@@ -1008,7 +1080,12 @@ def main():
 
         layout_id = layout.get("id") or area_id
         area_output = output_image.parent / f"appendix4-area-{area_id}-{layout_id}.png"
-        save_marked_layout(area_path, image_markers, area_output, outer_pad)
+        save_marked_layout(
+            area_path, image_markers, area_output, outer_pad,
+            progress_callback=report_marker_progress,
+        )
+        completed_layouts += 1
+        write_progress(progress_json, completed_layouts + marker_progress_done[0], total_progress_units, f"Generated area layout {area_id}")
         generated_layouts.append({
             "kind": "area",
             "areaId": area_id,
@@ -1064,10 +1141,17 @@ def main():
 
     # Redraw the main page with a margin that grows until outside-only labels fit.
     # Earlier area-placement percentages are independent of this final padding.
-    ga_img = render_with_dynamic_margins(base_img, common_markers, base_padding=outer_pad)
+    ga_img = render_with_dynamic_margins(
+        base_img,
+        common_markers,
+        base_padding=outer_pad,
+        progress_callback=report_marker_progress,
+    )
 
     output_image.parent.mkdir(parents=True, exist_ok=True)
     ga_img.save(output_image, dpi=(300, 300), quality=95)
+    completed_layouts += 1
+    write_progress(progress_json, completed_layouts + marker_progress_done[0], total_progress_units, "Generated common layout")
     print(f"APPENDIX4: GA image saved path={output_image}", file=sys.stderr, flush=True)
     timing_log("main_ga_image_saved", seconds=f"{time.perf_counter()-t_main:.3f}")
 
@@ -1082,6 +1166,7 @@ def main():
         json.dumps(output_placements, indent=2),
         encoding="utf-8"
     )
+    write_progress(progress_json, total_progress_units, total_progress_units, "Completed")
 
 
 if __name__ == "__main__":

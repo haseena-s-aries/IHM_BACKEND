@@ -984,6 +984,15 @@ namespace Survey_Certification_App.Controllers
                     .Where(x => x.Length > 0)
                     .Any(x => !oldHazardousYesSamples.Contains(x));
 
+                // Excel replacement can change checkpoint sample labels and other
+                // marker-rendered values without changing marker coordinates. The
+                // transaction is committed above, so queue Appendix4 only now and
+                // force a fresh generation instead of reusing the previous image.
+                _markedImageQueue.Queue(
+                    jobId,
+                    IhmMarkedImageSectionType.Appendix4,
+                    force: true);
+
                 if (hasExistingHazardousMarkers && hasNewHazardousYesRows)
                 {
                     _markedImageQueue.Queue(
@@ -1457,7 +1466,11 @@ namespace Survey_Certification_App.Controllers
                 return NotFound("IHM checkpoint not found.");
 
             checkpoint.IsPchm = request.IsPchm;
-            checkpoint.Sample_No = request.SampleNo.Trim();
+            // The details/status save can be sent from a card that does not
+            // contain the separately saved sample/visual number. Do not erase
+            // an existing number when that request field is blank.
+            if (!string.IsNullOrWhiteSpace(request.SampleNo))
+                checkpoint.Sample_No = request.SampleNo.Trim();
             checkpoint.Description = request.Description.Trim();
             checkpoint.TableType = request.TableType;
             checkpoint.Location = request.Location;
@@ -2324,6 +2337,39 @@ namespace Survey_Certification_App.Controllers
             });
         }
 
+        private int ReadAppendix4ProgressPercent(int jobId, IhmMarkedImageSectionType sectionType)
+        {
+            if (sectionType != IhmMarkedImageSectionType.Appendix4)
+                return 50;
+
+            try
+            {
+                var progressPath = Path.Combine(
+                    _env.WebRootPath,
+                    "reports",
+                    "ihm",
+                    jobId.ToString(),
+                    "generated-images",
+                    "appendix4-ga-map-progress.json");
+
+                if (!System.IO.File.Exists(progressPath))
+                    return 50;
+
+                using var document = JsonDocument.Parse(System.IO.File.ReadAllText(progressPath));
+                if (document.RootElement.TryGetProperty("percent", out var percentElement) &&
+                    percentElement.TryGetDouble(out var percent))
+                {
+                    return Math.Clamp((int)Math.Round(percent), 0, 99);
+                }
+            }
+            catch
+            {
+                // Status reporting must not fail the status endpoint.
+            }
+
+            return 50;
+        }
+
         [HttpGet("jobs/{jobId:int}/marked-images/status")]
         public async Task<IActionResult> GetMarkedImageStatus(int jobId)
         {
@@ -2347,6 +2393,13 @@ namespace Survey_Certification_App.Controllers
                     x.Status,
                     StatusCode = (int)x.Status,
                     StatusText = x.Status.ToString(),
+                    ProgressPercent = x.Status == IhmMarkedImageStatus.Completed
+                        ? 100
+                        : x.Status == IhmMarkedImageStatus.Failed
+                            ? 100
+                            : x.Status == IhmMarkedImageStatus.Processing
+                                ? ReadAppendix4ProgressPercent(jobId, x.SectionType)
+                                : 0,
                     x.GeneratedAtUtc,
                     x.LastQueuedAtUtc,
                     x.ErrorMessage,
@@ -3711,7 +3764,10 @@ namespace Survey_Certification_App.Controllers
             UpdateIhmCheckpointDetailsRequest request)
         {
             checkpoint.IsPchm = request.IsPchm;
-            checkpoint.Sample_No = request.SampleNo.Trim();
+            // Review/status snapshots may omit the separately saved manual
+            // sample/visual number. Preserve the existing value in that case.
+            if (!string.IsNullOrWhiteSpace(request.SampleNo))
+                checkpoint.Sample_No = request.SampleNo.Trim();
             checkpoint.Description = request.Description.Trim();
             checkpoint.TableType = request.TableType;
             checkpoint.Location = request.Location;

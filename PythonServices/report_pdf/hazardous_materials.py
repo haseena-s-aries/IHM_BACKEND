@@ -779,9 +779,11 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
     # final report size. A 24-42px range becomes too small after page fitting,
     # so use a larger readable range; wrapped text sizing below expands each
     # cell to match the selected font.
+    # Keep long hazardous descriptions readable without allowing the text to
+    # reach the next cell border after PDF/page scaling.
     dynamic_font_size = max(
-        36,
-        min(86, int(round(max(min_dimension / 60, max_dimension / 45))))
+        30,
+        min(64, int(round(max(min_dimension / 68, max_dimension / 54))))
     )
     # Prefer a wider, compact label column so descriptions wrap into readable
     # lines instead of producing tall one-word-per-line cells.
@@ -812,7 +814,9 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
     label_h_base = column_height
     # Keep stacked hazardous callout cells readable without creating large
     # empty gaps. The same spacing is used for left-column overflow on right.
-    gap = 16
+    # Keep a visible separation between stacked hazardous callout cells. The
+    # previous gap was too small once the image was scaled into the PDF.
+    gap = 26
     line_gap = 28
     margin = 8
     collision_pad = 8
@@ -851,6 +855,7 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
     label_index = 0
     left_column_y = margin
     right_column_y = margin
+    stack_labels = []
     for item in marker_items:
         marker = item["marker"]
         notes = str(marker.get("notes") or marker.get("Notes") or "").strip().lower()
@@ -862,10 +867,37 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
         )
         if is_existing_label:
             continue
+        stack_labels.append(item["label"])
 
         x = outer_pad + percent_to_unit(marker.get("xPercent") or marker.get("XPercent")) * image_w
         y = outer_pad + percent_to_unit(marker.get("yPercent") or marker.get("YPercent")) * image_h
         target_boxes.append((x - 9, y - 9, x + 9, y + 9))
+
+    # Measure both columns before drawing. Clamping overflowing right-hand
+    # boxes to the canvas bottom used to place several labels on top of one another.
+    stack_font = font
+    left_limit = canvas_img.height - margin
+    for size in range(dynamic_font_size, 11, -1):
+        if size != dynamic_font_size and hasattr(font, "font_variant"):
+            stack_font = font.font_variant(size=size)
+        stack_line_h = max(size + 6, round(size * 1.25), stack_font.getbbox("Ag")[3] + 2)
+        padding = max(14, round(52 * size / dynamic_font_size))
+        measured = {}
+        left_end = right_end = margin
+        for label in stack_labels:
+            lines = wrap_pil_text(draw, label, stack_font, column_width - 16)
+            height = max(label_h_base, len(lines) * stack_line_h + padding)
+            measured[label] = (lines, height)
+            if left_end + height <= left_limit:
+                left_end += height + gap
+            else:
+                right_end += height + gap
+        required_height = right_end - gap + margin
+        if required_height <= canvas_img.height:
+            break
+    if stack_labels and required_height > canvas_img.height:
+        canvas_img = ImageOps.expand(canvas_img, (0, 0, 0, required_height - canvas_img.height), fill=white)
+        draw = ImageDraw.Draw(canvas_img)
 
     def boxes_overlap(a, b, pad=gap):
         ax1, ay1, ax2, ay2 = a
@@ -1106,17 +1138,33 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
 
         if is_existing_label:
             max_label_w = 360
-            lines = wrap_pil_text(draw, label, font, max_label_w - 28)
-            line_h = max(dynamic_font_size + 4, int(round(dynamic_font_size * 1.25)))
+            label_font = font
+            label_font_size = dynamic_font_size
+            lines = wrap_pil_text(draw, label, label_font, max_label_w - 28)
+
+            # Only shrink text for genuinely congested/long cells. Normal
+            # existing labels keep the configured font size unchanged.
+            if len(lines) >= 5:
+                label_font_size = max(22, int(round(dynamic_font_size * 0.78)))
+                try:
+                    label_font = ImageFont.truetype("arial.ttf", label_font_size)
+                except OSError:
+                    label_font = font
+                lines = wrap_pil_text(draw, label, label_font, max_label_w - 28)
+
+            line_h = max(label_font_size + 4, int(round(label_font_size * 1.25)))
 
             label_w = max(
                 90,
                 min(
                     max_label_w,
-                    max(draw.textbbox((0, 0), line, font=font)[2] for line in lines) + 28
+                    max(draw.textbbox((0, 0), line, font=label_font)[2] for line in lines) + 28
                 )
             )
-            label_h = max(label_h_base, len(lines) * line_h + 18)
+            # Existing/OCR labels use a separate rendering branch. Keep the
+            # same safety padding here too; otherwise long text in this branch
+            # is clipped by the next cell even when normal cells fit correctly.
+            label_h = max(label_h_base, len(lines) * line_h + 52)
 
             box_x = x - label_w / 2
             box_y = y - label_h / 2
@@ -1143,13 +1191,13 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
             )
 
             total_text_h = len(lines) * line_h
-            text_y = clear_y1 + max(8, ((clear_y2 - clear_y1) - total_text_h) / 2)
+            text_y = clear_y1 + max(24, ((clear_y2 - clear_y1) - total_text_h) / 2)
 
             for line in lines:
-                line_box = draw.textbbox((0, 0), line, font=font)
+                line_box = draw.textbbox((0, 0), line, font=label_font)
                 line_w = line_box[2] - line_box[0]
                 text_x = clear_x1 + max(0, ((clear_x2 - clear_x1) - line_w) / 2)
-                draw.text((text_x, text_y), line, fill=blue, font=font)
+                draw.text((text_x, text_y), line, fill=blue, font=label_font)
                 text_y += line_h
 
             used_boxes.append((clear_x1, clear_y1, clear_x2, clear_y2))
@@ -1159,10 +1207,7 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
         # One fixed width/height per column keeps all stacked cell borders
         # perfectly aligned. Long labels wrap inside the same cell.
         label_w = column_width
-        line_h = max(dynamic_font_size + 6, int(round(dynamic_font_size * 1.25)))
-        lines = wrap_pil_text(draw, label, font, label_w - 16)
-        total_text_height = len(lines) * line_h
-        label_h = max(label_h_base, total_text_height + 16)
+        lines, label_h = measured[label]
 
         def make_candidate_box(candidate_side, lane=0):
             side_index = label_side_counts.get(candidate_side, 0)
@@ -1199,7 +1244,7 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
             )
 
         # Fill the left column by cumulative height, then overflow to right.
-        if left_column_y + label_h <= canvas_img.size[1] - margin:
+        if left_column_y + label_h <= left_limit:
             side = "left"
             box_y = left_column_y
             left_column_y += label_h + gap
@@ -1210,7 +1255,6 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
         box_x = (layout_x - outside_gap - label_w) if side == "left" else (layout_right + outside_gap)
 
         box_x = max(margin, min(box_x, canvas_img.size[0] - label_w - margin))
-        box_y = max(margin, min(box_y, canvas_img.size[1] - label_h - margin))
 
         box = (box_x, box_y, box_x + label_w, box_y + label_h)
         anchor = label_anchor(box, side)
@@ -1256,16 +1300,35 @@ def draw_hazard_marked_layout_image(source_path, marker_items, output_path, bott
         x1, y1, x2, y2 = item["box"]
         draw.rectangle([x1, y1, x2, y2], outline=blue, fill=white, width=5)
 
-        line_h = max(dynamic_font_size + 4, int(round(dynamic_font_size * 1.25)))
-        total_text_h = len(item["lines"]) * line_h
-        text_y = y1 + max(9, ((y2 - y1) - total_text_h) / 2)
+        total_text_h = len(item["lines"]) * stack_line_h
+        text_y = y1 + ((y2 - y1) - total_text_h) / 2
 
         for line in item["lines"]:
-            line_box = draw.textbbox((0, 0), line, font=font)
+            line_box = draw.textbbox((0, 0), line, font=stack_font)
             line_w = line_box[2] - line_box[0]
             text_x = x1 + max(0, ((x2 - x1) - line_w) / 2)
-            draw.text((text_x, text_y), line, fill=blue, font=font)
-            text_y += line_h
+            draw.text((text_x, text_y), line, fill=blue, font=stack_font)
+            text_y += stack_line_h
+
+    # Redraw the connections after the white cell fills/text. Previously the
+    # cell rectangles could paint over a valid connection, making one of the
+    # marker lines appear missing in the final hazardous image.
+    for item in placements:
+        x = item["x"]
+        y = item["y"]
+        path = item["path"]
+        draw.line(
+            [coord for point in path for coord in point],
+            fill=blue,
+            width=4,
+        )
+        dot_radius = 4
+        draw.ellipse(
+            [x - dot_radius, y - dot_radius, x + dot_radius, y + dot_radius],
+            outline=blue,
+            fill=white,
+            width=3,
+        )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas_img.save(output_path, format="PNG")
