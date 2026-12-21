@@ -297,11 +297,11 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
     route_clearance = max(9, int(font_size * 0.18))
     preferred_leader = max(125, int(font_size * 2.7))
     min_leader = max(90, int(font_size * 1.9))
-    blue, pink, white = (0, 0, 255), (255, 0, 128), (255, 255, 255)
+    blue, visual_green, white = (0, 0, 255), (5, 158, 28), (255, 255, 255)
     obstacles = obstacle_rects or []
 
     def color_for(label):
-        return pink if label.strip().upper().startswith("V") else blue
+        return visual_green if label.strip().upper().startswith("V") else blue
 
     def intersects(a, b, clearance=0):
         return not (a[2] + clearance <= b[0] or b[2] + clearance <= a[0]
@@ -383,8 +383,25 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                 point_segment_distance(c,a,b) < clearance or
                 point_segment_distance(d,a,b) < clearance)
 
-    def precise_path_hits_rectangle(path, rect, pad=route_clearance):
+    def path_bounds(path):
+        return (
+            min(p[0] for p in path), min(p[1] for p in path),
+            max(p[0] for p in path), max(p[1] for p in path),
+        )
+
+    def precise_path_hits_rectangle(path, rect, pad=route_clearance,
+                                    bounds=None):
         x1,y1,x2,y2 = expanded(rect,pad)
+        # A conservative path bounding-box check avoids walking every segment
+        # when the whole leader is clearly away from this rectangle. It cannot
+        # change the result because the precise test below is still used for
+        # every box whose bounds overlap.
+        path_x1, path_y1, path_x2, path_y2 = (
+            bounds if bounds is not None else path_bounds(path)
+        )
+        if (path_x2 <= x1 or path_x1 >= x2 or
+                path_y2 <= y1 or path_y1 >= y2):
+            return False
         # Construct the four immutable edges once per call, avoiding tuple slicing
         # and zip/list construction for every segment of the leader.
         tl=(x1,y1); tr=(x2,y1); br=(x2,y2); bl=(x1,y2)
@@ -507,6 +524,14 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                 outside_only.append((box, side))
         return outside_only, []
 
+    # Candidate boxes depend only on the marker and canvas geometry, not on
+    # already placed markers. Cache them because every placement order searches
+    # the same candidate sequence.
+    candidate_cache = {
+        index: candidate_boxes(record)
+        for index, record in enumerate(records)
+    }
+
     def label_edge(box, side):
         """Connect only to the exact midpoint of the box edge facing target.
 
@@ -595,21 +620,25 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                 return None
         return count
 
-    def valid(box, path, own_index, placed):
+    def valid(box, path, own_index, placed, bounds=None):
+        bounds = bounds if bounds is not None else path_bounds(path)
         if any(intersects(box, r["box"], gap) for r in placed):
             return None
         if any(intersects(box, t, gap) for j,t in enumerate(targets) if j != own_index):
             return None
         if any(intersects(box, o, 2) for o in obstacles):
             return None
-        if any(precise_path_hits_rectangle(path, r["box"]) for r in placed):
+        if any(precise_path_hits_rectangle(path, r["box"], bounds=bounds)
+               for r in placed):
             return None
-        if any(precise_path_hits_rectangle(path, t) for j,t in enumerate(targets) if j != own_index and (
+        if any(precise_path_hits_rectangle(path, t, bounds=bounds)
+               for j,t in enumerate(targets) if j != own_index and (
                abs(records[j]["target"][0]-records[own_index]["target"][0]) > marker_tolerance or
                abs(records[j]["target"][1]-records[own_index]["target"][1]) > marker_tolerance)):
             return None
         for r in placed:
-            if precise_path_hits_rectangle(r["path"], box):
+            if precise_path_hits_rectangle(
+                    r["path"], box, bounds=r.get("path_bounds")):
                 return None
         return crossing_count(path, placed)
 
@@ -618,7 +647,7 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
         best = None
         best_score = float("inf")
         blockers = [p["box"] for p in placed] + [t for j,t in enumerate(targets) if j != index]
-        outside, inside = candidate_boxes(r)
+        outside, inside = candidate_cache[index]
         candidate_list = outside if stage == "outside" else inside
         t_marker_search = time.perf_counter()
         boxes_tried = 0
@@ -643,7 +672,8 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                 if len(path)>1 and precise_path_hits_rectangle(path[1:],box,0):
                     continue
                 collision_checks += 1
-                crossings = valid(box,path,index,placed)
+                path_box = path_bounds(path)
+                crossings = valid(box,path,index,placed,path_box)
                 if crossings is None:
                     continue
                 length = sum(((a[0]-b[0])**2+(a[1]-b[1])**2)**.5 for a,b in segments(path))
@@ -651,7 +681,14 @@ def draw_callout_markers(draw, marker_points, layout_box, canvas_size,
                 score = length + 32*(len(path)-2) + 750*crossings + abs(direct-preferred_leader)*.12
                 if score < best_score:
                     best_score = score
-                    best = {**r,"box":box,"side":side,"path":path,"crossings":crossings}
+                    best = {
+                        **r,
+                        "box": box,
+                        "side": side,
+                        "path": path,
+                        "path_bounds": path_box,
+                        "crossings": crossings,
+                    }
         timing_log("marker_search", label=r["label"].replace(" ", ""), stage=stage,
                    placed=len(placed), boxes=boxes_tried, routes=routes_tried,
                    collisions=collision_checks, found=int(best is not None),

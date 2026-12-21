@@ -138,7 +138,17 @@ def draw_centered_text(c, x1, y1, x2, y2, value, font="Times-Roman", size=9):
 
     c.drawString(x, y, value)
 
-def draw_image_in_box(c, image_path, x1, y1, x2, y2):
+def draw_image_in_box(
+    c,
+    image_path,
+    x1,
+    y1,
+    x2,
+    y2,
+    *,
+    horizontal_align="center",
+    vertical_align="center",
+):
     file_path = resolve_file_path(image_path)
     if not file_path:
         return False
@@ -153,8 +163,19 @@ def draw_image_in_box(c, image_path, x1, y1, x2, y2):
     final_w = img_w * scale
     final_h = img_h * scale
 
-    final_x = x1 + (box_w - final_w) / 2
-    final_y = y1 + (box_h - final_h) / 2
+    if horizontal_align == "left":
+        final_x = x1
+    elif horizontal_align == "right":
+        final_x = x2 - final_w
+    else:
+        final_x = x1 + (box_w - final_w) / 2
+
+    if vertical_align == "bottom":
+        final_y = y1
+    elif vertical_align == "top":
+        final_y = y2 - final_h
+    else:
+        final_y = y1 + (box_h - final_h) / 2
 
     c.drawImage(
         img,

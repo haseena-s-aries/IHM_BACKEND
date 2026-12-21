@@ -614,8 +614,9 @@ def make_onboard_visual_sampling_overlay(page_width, page_height, data):
     survey = data.get("survey") or {}
     survey_job = data.get("surveyJob") or data.get("surveyJobs") or data.get("job") or {}
     report = data.get("reportInfo") or data.get("report") or {}
+    job = data.get("job") or {}
 
-    x = 180
+    x = 70
 
     survey_date = format_date(
         get_value((survey_job, "surveyDate"), (survey, "surveyDate"), (survey_job, "surveyDate"), (survey, "surveyDate"), (survey_job, "startDate"), (survey, "startdate"))
@@ -623,12 +624,91 @@ def make_onboard_visual_sampling_overlay(page_width, page_height, data):
     audit_port = get_value((survey_job, "auditPort"), (survey_job, "Audit Port"))
     hazmat_expert = get_report_value(report, "hazmatExpert", "")
 
-    c.setFont(FONT_TIMES, 12)
+    # Clear the old template body while retaining its common header/footer.
+    c.setFillColor(colors.white)
+    c.rect(55, 60, page_width - 110, page_height - 120, stroke=0, fill=1)
     c.setFillColor(colors.black)
+    draw_common_header_footer(
+        c,
+        vessel_name=survey_job.get("vesselName") or job.get("vesselName"),
+        company_name=report.get("companyName"),
+        page_no_text="",
+    )
 
-    c.drawString(x, 740, f": {survey_date}")
-    c.drawString(x, 715, f": {audit_port}")
-    c.drawString(x, 690, f": {hazmat_expert}")
+    y = page_height - 88
+    c.setFont(FONT_TIMES_BOLD, 12)
+    c.drawString(x, y, "7 ONBOARD VISUAL/SAMPLING CHECK")
+    y -= 22
+
+    c.setFont(FONT_TIMES, 12)
+    value_x = x + 105
+    for label, value in (
+        ("Survey Date", survey_date),
+        ("Site", audit_port),
+        ("Hazmat Expert", hazmat_expert),
+    ):
+        c.drawString(x, y, label)
+        c.drawString(value_x, y, f": {txt(value)}")
+        y -= 18
+
+    def heading(value):
+        nonlocal y
+        y -= 3
+        c.setFont(FONT_TIMES_BOLD, 12)
+        c.drawString(x, y, value)
+        y -= 18
+
+    def paragraph(value, bullet=False):
+        nonlocal y
+        content_size = 12
+        content_leading = 18  # 1.5 line spacing
+        c.setFont(FONT_TIMES, content_size)
+        text_width = page_width - 150
+        lines = wrap_text_to_lines(value, FONT_TIMES, content_size, text_width)
+        if bullet and lines:
+            c.setFont(FONT_TIMES, 16)
+            c.drawString(x + 10, y - 1, u"•")
+            text_x = x + 30
+        else:
+            text_x = x
+        c.setFont(FONT_TIMES, content_size)
+        justified_width = page_width - 150 - (text_x - x)
+        for line_index, line in enumerate(lines):
+            words = line.split()
+            if line_index < len(lines) - 1 and len(words) > 1:
+                word_width = sum(
+                    pdfmetrics.stringWidth(word, FONT_TIMES, content_size)
+                    for word in words
+                )
+                gap = (justified_width - word_width) / (len(words) - 1)
+                cursor_x = text_x
+                for word_index, word in enumerate(words):
+                    c.drawString(cursor_x, y, word)
+                    cursor_x += pdfmetrics.stringWidth(word, FONT_TIMES, content_size)
+                    if word_index < len(words) - 1:
+                        cursor_x += gap
+            else:
+                c.drawString(text_x, y, line)
+            y -= content_leading
+        y -= 6
+
+    heading("7.1   METHOD OF SURVEY")
+    paragraph(
+        "The accommodation, stores, machinery space and other locations were categorized into different groups based on their functions. For each group and each deck, we have carried out visual inspection for all accommodation areas and samples were collected from one accommodation area for similar type by removal of covers, enclosures and cavities. Each sample was given an individual number with labels to ensure that no duplicate numbers were produced. (Refer Photographs of the sample attached in the appendix 3)"
+    )
+
+    heading("7.2   ONBOARD SURVEY")
+    paragraph("The survey targeted the following material categories:")
+    paragraph(
+        "Materials in appendix 1 to the convention (ref. /1/), contained in ship’s structure and equipment (IHM PART I). Asbestos, Polychlorinated biphenyls (PCBs), Lead and lead compounds, Cadmium and cadmium compounds, Polychlorinated naphthalenes (PCNs), Brominated Flame Retardant (HBCDD), Perfluorooctane sulfonic acid (PFOS), Polybrominated biphenyl (PBB), Polybrominated diphenyl ethers (PBDEs), Hexavalent chromium and Hexavalent Chromium compounds, Certain shortchain chlorinated paraffins (SCCP), Mercury and mercury compounds and Ozone depleting substances (ODSs). We covered all the equipment /Machinery and areas containing hazardous material.",
+        bullet=True,
+    )
+    paragraph("All equipment /Machinery and areas potentially containing hazardous material were covered.", bullet=True)
+
+    heading("7.3   SAMPLING")
+    paragraph(
+        "All samples taken onboard during the IHM assessment were sent to a qualified, ISO 17025 accredited laboratory for testing. The following are the testing methods and standards followed as per appendix 9 of MEPC.379(80), 2023 Revision and MEPC.405(83) amendments two additional hazardous materials (PFOS and HBCDD) were tested as per regulation (EU) no 1257/2013. All samples were properly marked and accompanied with a sampling log number with information about the sample. All sampling locations were photographically documented. While taking samples onboard, two photographs are taken - one close up view with samples and the other view showing sample & nearby surrounding areas. Both sets of photographs are attached in appendix 3. The sample marked stickers are available onboard for future traceability & surveyor verifications, if required."
+    )
     c.save()
     packet.seek(0)
 

@@ -21,11 +21,22 @@ def draw_company_block(c, report):
     block_left = 43
     block_right = 285
     block_top = 174
-    block_bottom = 108
+    # Allow the contact block to use the full header height above the table.
+    block_bottom = 96
 
-    logo_left = 205
-    logo_right = 285
-    logo_bottom = 112
+    # Keep the address column independent and move the logo away from it.
+    # The wider box lets the logo grow without touching the page/client border.
+    # Wider left column prevents the address and email lines from wrapping too
+    # much, so the contact text can remain readable without being cut.
+    # Keep the logo comfortably inside the company section, left of the
+    # client divider, with a little lower placement.
+    # Start the logo farther right to give the address/contact column more
+    # horizontal room, while keeping the logo before the client divider.
+    # Narrow the address column so long location lines wrap naturally, and
+    # move the logo left with the reduced column width.
+    logo_left = 180
+    logo_right = 305
+    logo_bottom = 103
 
     company_name = txt(report.get("companyName")).upper()
     company_address = txt(report.get("companyAddress"))
@@ -122,7 +133,9 @@ def draw_company_block(c, report):
     body_width = logo_left - block_left - 5
     available_height = current_y - block_bottom
 
-    body_size = 8
+    # Keep all wrapped address/contact lines visible inside the fixed header
+    # height, including continuation lines such as 303-B and Doha, Qatar.
+    body_size = 9
 
     def make_body_lines(size):
         rows = []
@@ -215,15 +228,19 @@ def draw_company_block(c, report):
         current_y -= line_height
 
     # Logo remains in its own right-side area.
-    logo_top = max(logo_bottom + 10, block_top - len(name_lines) * (name_size + 1) - 3)
-    
+    # Top-align the logo so its transparent/unused upper area does not create
+    # visible blank space in the company header.
+    logo_top = 173
+
     draw_image_in_box(
         c,
         company_logo,
         logo_left,
         logo_bottom,
         logo_right,
-        logo_top
+        logo_top,
+        horizontal_align="right",
+        vertical_align="top",
     )
 
 def draw_cover_page(c, page_width, page_height, data):
@@ -262,7 +279,7 @@ def draw_cover_page(c, page_width, page_height, data):
             540,
             125,
             txt(client_name).upper(),
-            font=FONT_ARIAL,
+            font=FONT_TIMES,
             size=10
         )
 
@@ -277,17 +294,17 @@ def draw_cover_page(c, page_width, page_height, data):
             540,
             180,
             txt(client_name).upper(),
-            font=FONT_ARIAL,
+            font=FONT_TIMES,
             size=12
         )
     # Bottom table.
-    draw_text(c, 135, 78, report.get("preparedBy"), font=FONT_ARIAL, size=12)
-    draw_text(c, 135, 50, report.get("checkedBy"), font=FONT_ARIAL, size=12)
-    draw_text(c, 135, 25, report.get("approvedBy"), font=FONT_ARIAL, size=12)
+    draw_text(c, 135, 78, report.get("preparedBy"), font=FONT_TIMES, size=12)
+    draw_text(c, 135, 50, report.get("checkedBy"), font=FONT_TIMES, size=12)
+    draw_text(c, 135, 25, report.get("approvedBy"), font=FONT_TIMES, size=12)
 
-    draw_text(c, 305, 78, report.get("uid"), font=FONT_ARIAL, size=12)
-    draw_text(c, 305, 50, job.get("jobNumber"), font=FONT_ARIAL, size=12)
-    draw_text(c, 305, 25, report.get("documentNo"), font=FONT_ARIAL, size=12)
+    draw_text(c, 305, 78, report.get("uid"), font=FONT_TIMES, size=12)
+    draw_text(c, 305, 50, job.get("jobNumber"), font=FONT_TIMES, size=12)
+    draw_text(c, 305, 25, report.get("documentNo"), font=FONT_TIMES, size=12)
 
     # Date coordinate assumed as (500, 78, 550, 95)
     draw_centered_text(
@@ -297,7 +314,7 @@ def draw_cover_page(c, page_width, page_height, data):
         550,
         95,
         format_date(report.get("documentDate")),
-        font=FONT_ARIAL,
+        font=FONT_TIMES,
         size=12
     )
 
@@ -308,7 +325,7 @@ def draw_cover_page(c, page_width, page_height, data):
         550,
         40,
         report.get("revisionNo"),
-        font=FONT_ARIAL,
+        font=FONT_TIMES,
         size=12
     )
 

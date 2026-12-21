@@ -245,10 +245,10 @@ def add_total_page_count_to_cover(writer, total_pages):
     packet = BytesIO()
     c = canvas.Canvas(packet, pagesize=(page_width, page_height))
 
-    c.setFont(FONT_ARIAL, 12)
+    c.setFont(FONT_TIMES, 12)
 
     text = str(total_pages)
-    text_width = pdfmetrics.stringWidth(text, FONT_ARIAL, 12)
+    text_width = pdfmetrics.stringWidth(text, FONT_TIMES, 12)
 
     x1 = 500
     x2 = 550
@@ -767,18 +767,14 @@ def main():
             mark_section("onboardVisualSampling")
             overlay_page = make_onboard_visual_sampling_overlay(page_width, page_height, data)
 
+            # Replace the original template page instead of overlaying it.
             if overlay_page:
-                page = merge_page_with_overlay_on_top(page, overlay_page)
-
-            page = update_template_header(
-                    page,
-                    data,
-                    page_index,
-                    see_below_attachment_page_index,
-                    appendix_six_page_index,
-                    appendix_seven_page_index
+                replacement_page = PageObject.create_blank_page(
+                    width=page_width,
+                    height=page_height,
                 )
-            add_page(page, page_index, update_footer=True)
+                replacement_page.merge_page(overlay_page)
+                add_page(replacement_page, generated_footer=True)
             continue
         if (
             see_below_attachment_page_index is not None

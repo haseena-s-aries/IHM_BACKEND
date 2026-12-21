@@ -127,15 +127,41 @@ def equipment_hazardous_material(row):
         
     )
 
+def equipment_parts_used(row):
+    return first_value(
+        row,
+        "partsWereUsed",
+        "PartsWereUsed",
+        "partsUsed",
+        "PartsUsed",
+        "partName",
+        "PartName",
+        "parts",
+        "Parts",
+        "part",
+        "Part",
+    )
+
 
 def hazard_marker_label(row):
     name = equipment_name(row)
+    parts = equipment_parts_used(row)
     material = equipment_hazardous_material(row)
 
-    if name and material:
-        return f"{name} containing {material}"
-    if name:
-        return f"{name} containing"
+    name_words = name.split()
+    parts_text = parts
+    if name_words and parts:
+        # Avoid repeating a part already present as the equipment name's last
+        # word, e.g. "Main Engine Port Battery" + "Battery".
+        if name_words[-1].casefold() == parts.split()[-1].casefold():
+            parts_text = ""
+
+    equipment_text = " ".join(value for value in (name, parts_text) if value).strip()
+
+    if equipment_text and material:
+        return f"{equipment_text} containing {material}"
+    if equipment_text:
+        return f"{equipment_text} containing"
     if material:
         return f"Containing {material}"
     return equipment_sample_no(row)
