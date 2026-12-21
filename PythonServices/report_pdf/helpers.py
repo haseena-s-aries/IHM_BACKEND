@@ -8,6 +8,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from io import BytesIO
 from pypdf import PdfReader
+from pypdf.generic import DictionaryObject, NameObject
 from reportlab.pdfgen import canvas
 
 FONT_CALIBRI = "Calibri"
@@ -309,11 +310,39 @@ def draw_common_header_footer(c, vessel_name="", company_name="", page_no_text="
     c.setFillColor(colors.black)
 
 
+def _give_page_own_resources(page):
+    """Pages drawn on one ReportLab canvas share a single /Resources (and
+    /Font) dictionary. Merging an overlay (e.g. the page-number footer) into
+    one of them renames fonts inside that shared dictionary, so on the next
+    page the overlay's text pointed at font names that page no longer had
+    and viewers fell back to a default sans font. Give the page its own
+    copy of the resource dictionaries before merging; the font objects
+    themselves stay shared."""
+    try:
+        resources = page.get("/Resources")
+        if resources is None:
+            return
+        resources = resources.get_object()
+        own = DictionaryObject()
+        for key, value in resources.items():
+            resolved = value.get_object() if hasattr(value, "get_object") else value
+            if isinstance(resolved, DictionaryObject):
+                own[NameObject(key)] = DictionaryObject(resolved)
+            else:
+                own[NameObject(key)] = value
+        page[NameObject("/Resources")] = own
+    except Exception:
+        # Never block report generation; merge as before.
+        pass
+
+
 def merge_page_with_overlay_on_top(page, overlay_page):
     try:
         page.transfer_rotation_to_content()
     except Exception:
         pass
+
+    _give_page_own_resources(page)
 
     page.merge_page(
         overlay_page,
