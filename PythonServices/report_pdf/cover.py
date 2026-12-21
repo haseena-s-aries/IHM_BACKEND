@@ -13,7 +13,36 @@ from report_pdf.helpers import (
 )
 
 from reportlab.lib import colors
-from report_pdf.helpers import draw_link_text
+from reportlab.lib.utils import ImageReader
+from report_pdf.helpers import draw_link_text, resolve_file_path
+
+# The company header box on the cover template: the "Client :" divider line
+# is at x = 299 pt and the box bottom line at y = 99.5 pt.
+CLIENT_DIVIDER_X = 299
+LOGO_GAP_TO_DIVIDER = 6
+LOGO_GAP_TO_TEXT = 8
+
+
+def _trimmed_logo(image_path):
+    """Logo image with its blank (transparent or white) margins removed, so
+    the visible logo fills the space it is given. Returns (reader, w, h)."""
+    file_path = resolve_file_path(image_path)
+    if not file_path:
+        return None
+    try:
+        from PIL import Image, ImageChops
+
+        image = Image.open(file_path).convert("RGBA")
+        alpha = image.getchannel("A").point(lambda a: 255 if a > 16 else 0)
+        not_white = image.convert("L").point(lambda g: 255 if g < 245 else 0)
+        box = ImageChops.multiply(alpha, not_white).getbbox()
+        if box:
+            image = image.crop(box)
+        return ImageReader(image), image.width, image.height
+    except Exception:
+        reader = ImageReader(file_path)
+        width, height = reader.getSize()
+        return reader, width, height
 
 
 
@@ -129,7 +158,8 @@ def draw_company_block(c, report):
 
     current_y -= 2
 
-    # Remaining information stays left of the logo.
+    # Remaining information stays left of the logo. Lines wrap at this
+    # width at most; the logo then starts right after the longest line.
     body_width = logo_left - block_left - 5
     available_height = current_y - block_bottom
 
@@ -189,16 +219,51 @@ def draw_company_block(c, report):
 
         return rows
 
-    body_lines = make_body_lines(body_size)
+    def fit_text(width_limit):
+        # Wrap the address/contact lines at width_limit and shrink the font
+        # until they fit the header height.
+        nonlocal body_width
+        body_width = width_limit
+        size = 9
+        lines = make_body_lines(size)
+        while size > 5 and len(lines) * (size + 1) > available_height:
+            size -= 0.5
+            lines = make_body_lines(size)
+        right = block_left + max(
+            (pdfmetrics.stringWidth(line, FONT_ARIAL, size) for _, line in lines),
+            default=0,
+        )
+        return size, lines, right
 
-    while body_size > 5:
-        line_height = body_size + 1
+    logo = _trimmed_logo(company_logo)
+    logo_area_top = block_top - len(name_lines) * (name_size + 1) - 1
+    logo_area_bottom = logo_bottom - 1
+    logo_area_right = CLIENT_DIVIDER_X - LOGO_GAP_TO_DIVIDER
 
-        if len(body_lines) * line_height <= available_height:
-            break
+    def logo_size_for(text_right):
+        if not logo:
+            return 0
+        _, image_w, image_h = logo
+        area_w = max(logo_area_right - (text_right + LOGO_GAP_TO_TEXT), 1)
+        area_h = max(logo_area_top - logo_area_bottom, 1)
+        scale = min(area_w / image_w, area_h / image_h)
+        return image_w * scale * image_h * scale
 
-        body_size -= 0.5
-        body_lines = make_body_lines(body_size)
+    # Default: text uses its normal width. For a wide logo, let the text wrap
+    # a little narrower (never below 8 pt) when that makes the logo clearly
+    # bigger, so wide logos are not drawn tiny.
+    default_width = body_width
+    body_size, body_lines, best_right = fit_text(default_width)
+    best_area = logo_size_for(best_right)
+    if logo:
+        for width_limit in range(int(default_width) - 4, 79, -4):
+            size, lines, right = fit_text(width_limit)
+            if size < 8:
+                break
+            area = logo_size_for(right)
+            if area > best_area * 1.1:
+                body_size, body_lines, best_right, best_area = size, lines, right, area
+    body_width = default_width
 
     line_height = body_size + 1
 
@@ -227,21 +292,37 @@ def draw_company_block(c, report):
 
         current_y -= line_height
 
-    # Logo remains in its own right-side area.
-    # Top-align the logo so its transparent/unused upper area does not create
-    # visible blank space in the company header.
-    logo_top = 173
+    # Logo: uses all the space right of the address/contact lines, below the
+    # company name, and stays clear of the "Client :" divider. Blank margins
+    # in the logo file are trimmed so the logo itself fills that space.
+    if logo:
+        reader, image_w, image_h = logo
 
-    draw_image_in_box(
-        c,
-        company_logo,
-        logo_left,
-        logo_bottom,
-        logo_right,
-        logo_top,
-        horizontal_align="right",
-        vertical_align="top",
-    )
+        area_left = best_right + LOGO_GAP_TO_TEXT
+        area_right = logo_area_right
+        # Top: just under the company name; bottom: the header bottom line.
+        area_top = logo_area_top
+        area_bottom = logo_area_bottom
+
+        area_w = max(area_right - area_left, 1)
+        area_h = max(area_top - area_bottom, 1)
+        scale = min(area_w / image_w, area_h / image_h)
+        draw_w = image_w * scale
+        draw_h = image_h * scale
+
+        # Centre in the free area: no large gap on either side.
+        draw_x = area_left + (area_w - draw_w) / 2
+        draw_y = area_bottom + (area_h - draw_h) / 2
+
+        c.drawImage(
+            reader,
+            draw_x,
+            draw_y,
+            draw_w,
+            draw_h,
+            preserveAspectRatio=True,
+            mask="auto",
+        )
 
 def draw_cover_page(c, page_width, page_height, data):
     job = data.get("job") or {}
