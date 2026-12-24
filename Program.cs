@@ -42,6 +42,14 @@ builder.Services.AddDbContext<ApplicationDbContext>(opts =>
 // ------------------------------------------------------
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<Survey_Certification_App.Services.AccessScopeService>();
+// AI suggestions for checkpoint remarks, from a self-hosted Ollama server.
+builder.Services.AddHttpClient<Survey_Certification_App.Services.OllamaRemarkSuggestionService>(client =>
+{
+    var baseUrl = builder.Configuration["Ollama:BaseUrl"];
+    client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl) ? "http://localhost:11434/" : baseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(
+        int.TryParse(builder.Configuration["Ollama:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 90);
+});
 builder.Services.AddControllers()
     .ConfigureApiBehaviorOptions(options =>
     {
