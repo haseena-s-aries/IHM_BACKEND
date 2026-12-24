@@ -46,7 +46,7 @@ namespace Survey_Certification_App.Services
                 messages = new object[]
                 {
                     new { role = "system", content = SystemPrompt },
-                    new { role = "user", content = BuildUserMessage(request, remarks, locationRemarks) },
+                    new { role = "user", content = BuildUserMessage(request, RemarkTextRules.Expand(remarks), RemarkTextRules.Expand(locationRemarks)) },
                 },
             };
 
@@ -79,52 +79,94 @@ namespace Survey_Certification_App.Services
         internal static RemarkSuggestionResponse Build(
             AiOutput ai, string remarks, string locationRemarks, string model)
         {
-            var movedToRemarks = locationRemarks.Length > 0 ? Clean(ai.IssueFoundInLocation) : "";
-            var movedToLocation = remarks.Length > 0 ? Clean(ai.LocationFoundInRemarks) : "";
+            // Work on the surveyor's own text with abbreviations expanded.
+            var r = RemarkTextRules.Expand(remarks);
+            var l = RemarkTextRules.Expand(locationRemarks);
 
-            var suggestedLocation = Clean(ai.LocationText);
-            // Nothing was written about the location anywhere: suggest nothing.
-            if (locationRemarks.Length == 0 && movedToLocation.Length == 0)
-                suggestedLocation = "";
+            // Fixed rules decide what moves between the boxes; the AI only
+            // supplies wording. A finding in Location Remarks always moves to
+            // Remarks; a location-only part of Remarks moves to Location Remarks.
+            var (locationParts, issuesInLocation) = RemarkTextRules.SplitLocationRemarks(l);
+            var (findingParts, locationInRemarks) = RemarkTextRules.SplitRemarks(r);
 
-            var findings = new[] { ai.Observation, ai.Condition, ai.Recommendation }
-                .Select(Sentence)
-                .Where(s => s.Length > 0)
-                .ToList();
-            var suggestedRemarks = string.Join(" ", findings);
-            // Nothing was written about a finding anywhere: suggest nothing.
-            if (remarks.Length == 0 && movedToRemarks.Length == 0)
-                suggestedRemarks = "";
+            var movedToRemarks = string.Join(", ", issuesInLocation);
+            var movedToLocation = string.Join(", ", locationInRemarks);
 
+            var locationSource = string.Join(", ", locationParts.Concat(locationInRemarks.Select(RemarkTextRules.LocationPhrase)));
+            var findingSource = string.Join(". ", findingParts.Concat(issuesInLocation));
+
+            // ---- Location Remarks ----
+            var suggestedLocation = "";
+            if (locationSource.Length > 0)
+            {
+                var aiLocation = RemarkTextRules.Expand(Clean(ai.LocationText));
+                var aiIsComplete = aiLocation.Length > 0
+                    && RemarkTextRules.Coverage(locationSource, aiLocation) >= 0.99
+                    && !RemarkTextRules.AddsFacts(locationSource, aiLocation)
+                    && issuesInLocation.All(issue => RemarkTextRules.Coverage(issue, aiLocation) < 0.5);
+                suggestedLocation = Sentence(aiIsComplete ? aiLocation : locationSource);
+            }
+
+            // ---- Remarks ----
+            var suggestedRemarks = "";
+            var recommendation = "";
+            if (findingSource.Length > 0)
+            {
+                var aiText = RemarkTextRules.Expand(string.Join(" ",
+                    new[] { ai.Observation, ai.Condition }.Select(Sentence).Where(x => x.Length > 0)));
+                if (aiText.Length == 0 || RemarkTextRules.AddsFacts(findingSource, aiText))
+                    aiText = "";
+
+                // Put back every part the AI left out, in the surveyor's order.
+                var missing = findingParts.Concat(issuesInLocation)
+                    .Where(part => RemarkTextRules.Coverage(part, aiText) < 0.8)
+                    .Select(Sentence);
+                suggestedRemarks = string.Join(" ", missing.Concat(new[] { aiText }).Where(x => x.Length > 0));
+
+                recommendation = Sentence(RemarkTextRules.Expand(Clean(ai.Recommendation)));
+                if (recommendation.Length > 0 && !RemarkTextRules.AddsFacts(findingSource, recommendation)
+                    && RemarkTextRules.HasDefect(findingSource))
+                {
+                    suggestedRemarks = $"{suggestedRemarks} {recommendation}".Trim();
+                }
+                else
+                {
+                    recommendation = "";
+                }
+            }
+
+            var hasDefect = RemarkTextRules.HasDefect(findingSource);
             var severity = ai.Severity is "Low" or "Medium" or "High" ? ai.Severity : "None";
-            var hasFinding = suggestedRemarks.Length > 0;
-            var hasLocation = suggestedLocation.Length > 0;
+            if (!hasDefect) severity = "None";
+            else if (severity == "None") severity = "Low";
 
+            var detailSource = $"{locationSource} {l}";
             return new RemarkSuggestionResponse
             {
                 SuggestedRemarks = suggestedRemarks,
                 SuggestedLocationRemarks = suggestedLocation,
                 MovedToRemarks = movedToRemarks,
                 MovedToLocationRemarks = movedToLocation,
-                // Detail fields follow the same rule as the suggested text:
-                // nothing the surveyor did not write about.
-                Location = hasLocation
+                // Detail fields: read from the text where possible, and a
+                // model-filled value only when its words are in the text.
+                Location = suggestedLocation.Length > 0
                     ? new LocationDetails
                     {
-                        Area = Clean(ai.Area),
-                        Side = Clean(ai.Side),
-                        NearReference = Clean(ai.NearReference),
-                        Frame = Clean(ai.Frame),
+                        Area = RemarkTextRules.Supported(ai.Area ?? "", detailSource),
+                        Side = RemarkTextRules.Side(locationSource),
+                        NearReference = RemarkTextRules.RemoveFrame(
+                            RemarkTextRules.Supported(RemarkTextRules.Expand(ai.NearReference ?? ""), detailSource)),
+                        Frame = RemarkTextRules.Frame(locationSource),
                     }
                     : new LocationDetails(),
-                Finding = hasFinding
+                Finding = suggestedRemarks.Length > 0
                     ? new FindingDetails
                     {
                         Observation = Sentence(ai.Observation),
                         Condition = Sentence(ai.Condition),
                         Severity = severity,
-                        Recommendation = Sentence(ai.Recommendation),
-                        RequiresFollowUp = ai.RequiresFollowUp,
+                        Recommendation = recommendation,
+                        RequiresFollowUp = hasDefect,
                     }
                     : new FindingDetails(),
                 Model = model,
@@ -197,6 +239,22 @@ namespace Survey_Certification_App.Services
               damage, a defect or something that needs action.
             - recommendation: only a short, general next step that follows directly from the
               finding; empty when no problem is described.
+            - Keep every detail the surveyor wrote (every item, number, door, rack, cabinet, "ok",
+              "no damage"). Only fix spelling, grammar and abbreviations.
+
+            Example 1
+            remarks: door gasket ok
+            location_remarks: inner bottom storage compartment watertight door port side near ladder, paint peeling on door
+            -> observation "Door gasket OK. Paint peeling on the door.", condition "",
+               locationText "Inner bottom storage compartment, watertight door, port side, near the ladder.",
+               issueFoundInLocation "paint peeling on door", locationFoundInRemarks "".
+
+            Example 2
+            remarks: insulation around boiler is intact no damage seen
+            location_remarks: auxiliary room starboard side near boiler frame 32
+            -> observation "Insulation around the boiler is intact; no damage seen.", severity "None",
+               locationText "Auxiliary room, starboard side, near the boiler, frame 32.",
+               issueFoundInLocation "", locationFoundInRemarks "".
             """;
 
         private static readonly object OutputSchema = new
