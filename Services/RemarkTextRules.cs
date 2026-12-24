@@ -67,6 +67,7 @@ namespace Survey_Certification_App.Services
             "a", "an", "the", "of", "is", "are", "was", "were", "be", "been", "and", "with", "to", "at", "in",
             "on", "it", "its", "has", "have", "there", "this", "that", "seen", "observed", "noted", "found",
             "kept", "located", "placed", "fitted", "installed", "area", "affected", "please", "check",
+            "some", "any", "very", "also", "just",
         };
 
         public static string Expand(string text)
