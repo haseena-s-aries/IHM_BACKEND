@@ -29,7 +29,7 @@ namespace Survey_Certification_App.Services
             (@"gen", "generator"),
             (@"insul", "insulation"),
             (@"pls|plz", "please"),
-        }.Select(a => (new Regex($@"(?<![\w/]){a.Item1}(?![\w/])", RegexOptions.IgnoreCase | RegexOptions.Compiled), a.Item2)).ToArray();
+        }.Select(a => (new Regex($@"(?<![\w/])(?:{a.Item1})(?![\w/])", RegexOptions.IgnoreCase | RegexOptions.Compiled), a.Item2)).ToArray();
 
         private static readonly string[] Acronyms =
         {
@@ -189,7 +189,11 @@ namespace Survey_Certification_App.Services
             return v.Length > 0 && Coverage(v, source) >= 0.99 ? v : "";
         }
 
-        public static string RemoveFrame(string value) =>
-            Regex.Replace(value ?? "", @"\s*,?\s*\b(frame|fr)\s*(no\.?\s*)?\d+[a-z]?\b", "", RegexOptions.IgnoreCase).Trim(' ', ',');
+        public static string RemoveFrame(string value)
+        {
+            var text = Regex.Replace(value ?? "", @"\s*,?\s*\b(frame|fr)\s*(no\.?\s*)?\d+[a-z]?\b", "", RegexOptions.IgnoreCase).Trim(' ', ',', '.');
+            // The chip is already labelled "Near", so drop a leading "near (the)".
+            return Regex.Replace(text, @"^((near|next to|close to|beside)\s+)?(the\s+)?", "", RegexOptions.IgnoreCase).Trim();
+        }
     }
 }
