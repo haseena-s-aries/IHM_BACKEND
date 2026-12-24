@@ -48,8 +48,11 @@ builder.Services.AddHttpClient<Survey_Certification_App.Services.OllamaRemarkSug
     var baseUrl = builder.Configuration["Ollama:BaseUrl"];
     client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl) ? "http://localhost:11434/" : baseUrl.TrimEnd('/') + "/");
     client.Timeout = TimeSpan.FromSeconds(
-        int.TryParse(builder.Configuration["Ollama:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 90);
+        int.TryParse(builder.Configuration["Ollama:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 60);
 });
+// Load the AI model into memory when the backend starts (and keep it there),
+// so the first "AI suggestion" tap does not wait for the model to load.
+builder.Services.AddHostedService<Survey_Certification_App.Services.OllamaWarmUpService>();
 builder.Services.AddControllers()
     .ConfigureApiBehaviorOptions(options =>
     {
