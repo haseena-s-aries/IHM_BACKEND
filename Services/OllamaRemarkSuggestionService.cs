@@ -26,9 +26,24 @@ namespace Survey_Certification_App.Services
             _http = http;
             _logger = logger;
             _model = configuration["Ollama:Model"] is { Length: > 0 } model ? model : "qwen2.5:3b";
+            _keepAlive = configuration["Ollama:KeepAlive"] is { Length: > 0 } keepAlive ? keepAlive : "24h";
         }
 
+        private readonly string _keepAlive;
+
         public string Model => _model;
+
+        /// <summary>
+        /// Loads the model into memory (no answer is generated), so the first
+        /// surveyor does not wait for the model to load. Safe to call any time.
+        /// </summary>
+        public async Task WarmUpAsync(CancellationToken cancellationToken)
+        {
+            var body = JsonSerializer.Serialize(new { model = _model, keep_alive = _keepAlive });
+            using var payload = new StringContent(body, Encoding.UTF8, "application/json");
+            using var response = await _http.PostAsync("api/generate", payload, cancellationToken);
+            _logger.LogInformation("Ollama warm-up for {Model}: {Status}", _model, (int)response.StatusCode);
+        }
 
         public async Task<RemarkSuggestionResponse> SuggestAsync(
             RemarkSuggestionRequest request,
@@ -41,8 +56,12 @@ namespace Survey_Certification_App.Services
             {
                 model = _model,
                 stream = false,
+                // Keep the model in memory between requests; reloading it is
+                // the slowest part on a server without a GPU.
+                keep_alive = _keepAlive,
                 format = OutputSchema,
-                options = new { temperature = 0.1 },
+                // Short answers and a small context keep CPU-only servers fast.
+                options = new { temperature = 0.1, num_ctx = 2048, num_predict = 400 },
                 messages = new object[]
                 {
                     new { role = "system", content = SystemPrompt },
