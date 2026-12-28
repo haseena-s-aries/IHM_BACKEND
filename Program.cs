@@ -316,6 +316,41 @@ using (var scope = app.Services.CreateScope())
                     CONSTRAINT DF_SurveyUploadedFiles_UploadedAt DEFAULT SYSUTCDATETIME() WITH VALUES;
         END
 
+        IF OBJECT_ID('dbo.IhmAiRemarkSuggestionLogs', 'U') IS NULL
+            AND OBJECT_ID('dbo.IhmCheckpoints', 'U') IS NOT NULL
+        BEGIN
+            CREATE TABLE dbo.IhmAiRemarkSuggestionLogs
+            (
+                Id INT IDENTITY(1,1) NOT NULL
+                    CONSTRAINT PK_IhmAiRemarkSuggestionLogs PRIMARY KEY,
+                SurveyJobId INT NOT NULL,
+                IhmCheckpointId INT NOT NULL,
+                UserId INT NULL,
+                UsedAt DATETIME2 NOT NULL,
+                AppliedTo NVARCHAR(20) NOT NULL,
+                Source NVARCHAR(20) NOT NULL,
+                OriginalRemarks NVARCHAR(MAX) NULL,
+                OriginalLocationRemarks NVARCHAR(MAX) NULL,
+                SuggestedRemarks NVARCHAR(MAX) NULL,
+                SuggestedLocationRemarks NVARCHAR(MAX) NULL,
+                Observation NVARCHAR(MAX) NULL,
+                Condition NVARCHAR(MAX) NULL,
+                Recommendation NVARCHAR(MAX) NULL,
+                Severity NVARCHAR(20) NULL,
+                RequiresFollowUp BIT NOT NULL CONSTRAINT DF_IhmAiRemarkSuggestionLogs_RequiresFollowUp DEFAULT 0,
+                Model NVARCHAR(100) NULL,
+                IsUndone BIT NOT NULL CONSTRAINT DF_IhmAiRemarkSuggestionLogs_IsUndone DEFAULT 0,
+                UndoneAt DATETIME2 NULL,
+                CONSTRAINT FK_IhmAiRemarkSuggestionLogs_IhmCheckpoints_IhmCheckpointId
+                    FOREIGN KEY (IhmCheckpointId)
+                    REFERENCES dbo.IhmCheckpoints(Id) ON DELETE CASCADE
+            );
+            CREATE INDEX IX_IhmAiRemarkSuggestionLogs_IhmCheckpointId
+                ON dbo.IhmAiRemarkSuggestionLogs(IhmCheckpointId);
+            CREATE INDEX IX_IhmAiRemarkSuggestionLogs_SurveyJobId
+                ON dbo.IhmAiRemarkSuggestionLogs(SurveyJobId);
+        END
+
         IF OBJECT_ID('dbo.IhmCheckpointSubmissions', 'U') IS NULL
         BEGIN
             CREATE TABLE dbo.IhmCheckpointSubmissions

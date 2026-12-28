@@ -129,18 +129,36 @@ namespace Survey_Certification_App.Services
             // ---- Remarks ----
             var suggestedRemarks = "";
             var recommendation = "";
+            var observation = "";
+            var condition = "";
             if (findingSource.Length > 0)
             {
-                var aiText = RemarkTextRules.Expand(string.Join(" ",
-                    new[] { ai.Observation, ai.Condition }.Select(Sentence).Where(x => x.Length > 0)));
+                var aiObservation = Sentence(RemarkTextRules.Expand(Clean(ai.Observation)));
+                var aiCondition = Sentence(RemarkTextRules.Expand(Clean(ai.Condition)));
+                // A condition that only repeats the observation adds nothing.
+                if (aiCondition.Length > 0 && aiObservation.Length > 0
+                    && RemarkTextRules.Coverage(aiCondition, aiObservation) >= 0.9)
+                    aiCondition = "";
+                var aiText = string.Join(" ", new[] { aiObservation, aiCondition }.Where(x => x.Length > 0));
                 if (aiText.Length == 0 || RemarkTextRules.AddsFacts(findingSource, aiText))
+                {
                     aiText = "";
+                    aiObservation = "";
+                    aiCondition = "";
+                }
 
                 // Put back every part the AI left out, in the surveyor's order.
                 var missing = findingParts.Concat(issuesInLocation)
                     .Where(part => RemarkTextRules.Coverage(part, aiText) < 0.8)
-                    .Select(Sentence);
+                    .Select(Sentence)
+                    .ToList();
                 suggestedRemarks = string.Join(" ", missing.Concat(new[] { aiText }).Where(x => x.Length > 0));
+
+                // The labelled lines are exactly the parts of the Remarks
+                // suggestion: observation (incl. anything put back), condition,
+                // recommendation.
+                observation = string.Join(" ", missing.Concat(new[] { aiObservation }).Where(x => x.Length > 0));
+                condition = aiCondition;
 
                 recommendation = Sentence(RemarkTextRules.Expand(Clean(ai.Recommendation)));
                 if (recommendation.Length > 0 && !RemarkTextRules.AddsFacts(findingSource, recommendation)
@@ -181,8 +199,8 @@ namespace Survey_Certification_App.Services
                 Finding = suggestedRemarks.Length > 0
                     ? new FindingDetails
                     {
-                        Observation = Sentence(ai.Observation),
-                        Condition = Sentence(ai.Condition),
+                        Observation = observation,
+                        Condition = condition,
                         Severity = severity,
                         Recommendation = recommendation,
                         RequiresFollowUp = hasDefect,
