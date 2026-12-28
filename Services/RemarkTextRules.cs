@@ -17,7 +17,11 @@ namespace Survey_Certification_App.Services
             (@"s\.?b|s/b|stbd|stb", "starboard"),
             (@"fwd|frwd", "forward"),
             (@"fr|frm", "frame"),
+            (@"air\s+comp|air\s+compr", "air compressor"),
             (@"aux", "auxiliary"),
+            (@"mach", "machinery"),
+            (@"dk", "deck"),
+            (@"emerg|emcy", "emergency"),
             (@"btm|bttm", "bottom"),
             (@"comp|compt|cmpt", "compartment"),
             (@"w\.?t", "watertight"),
@@ -109,17 +113,44 @@ namespace Survey_Certification_App.Services
             return wanted.Count(have.Contains) / (double)wanted.Count;
         }
 
-        public static bool HasDefect(string clause)
+        /// <summary>True when any clause describes a defect (negation is checked per clause).</summary>
+        public static bool HasDefect(string text) => Clauses(text).Any(HasDefectInClause);
+
+        private static bool HasDefectInClause(string clause)
         {
             var tokens = Tokens(clause);
             for (var i = 0; i < tokens.Count; i++)
             {
                 if (!DefectWords.Contains(tokens[i])) continue;
-                var negated = tokens.Skip(Math.Max(0, i - 2)).Take(Math.Min(2, i)).Any(NegationWords.Contains);
+                var negated = false;
+                for (var j = Math.Max(0, i - 2); j < i; j++)
+                {
+                    // "1 no" / "2 nos" is a count, not a negation.
+                    var isCount = j > 0 && Regex.IsMatch(tokens[j - 1], @"^\d") && tokens[j] is "no" or "nos";
+                    if (NegationWords.Contains(tokens[j]) && !isCount) negated = true;
+                }
                 if (!negated) return true;
             }
             return false;
         }
+
+        /// <summary>
+        /// "exhaust line insulation damaged near frame 21 starboard" -> "near frame 21 starboard".
+        /// Empty when the clause has no real location words.
+        /// </summary>
+        public static string LocationTail(string clause)
+        {
+            var m = Regex.Match(clause ?? "", @"\b(near|below|above|under|behind|beside|inside|between|frame|port side|starboard|forward|aft)\b.*$", RegexOptions.IgnoreCase);
+            if (!m.Success) return "";
+            var tail = m.Value.Trim(' ', ',', '.');
+            var words = Tokens(tail);
+            var lead = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "near", "below", "above", "under", "behind", "beside", "inside", "between" };
+            return words.Skip(lead.Contains(words.FirstOrDefault() ?? "") ? 1 : 0).Any(LocationWords.Contains) ? tail : "";
+        }
+
+        /// <summary>"None", "N/A", "-" and similar filler from the model.</summary>
+        public static bool IsFiller(string text) =>
+            Regex.IsMatch((text ?? "").Trim(), @"^(none|nil|n/?a|na|-+|not applicable|no condition|no issues?|normal)\.?$", RegexOptions.IgnoreCase);
 
         public static bool IsLocationOnly(string clause) =>
             !HasDefect(clause) && Tokens(clause).Count(LocationWords.Contains) >= 2;
@@ -130,7 +161,13 @@ namespace Survey_Certification_App.Services
             var location = new List<string>();
             var findings = new List<string>();
             foreach (var clause in Clauses(expanded))
-                (HasDefect(clause) ? findings : location).Add(clause);
+            {
+                if (!HasDefect(clause)) { location.Add(clause); continue; }
+                findings.Add(clause);
+                // The finding moves to Remarks, but its location stays here too.
+                var tail = LocationTail(clause);
+                if (tail.Length > 0) location.Add(tail);
+            }
             return (location, findings);
         }
 
@@ -156,9 +193,15 @@ namespace Survey_Certification_App.Services
         /// <summary>True when the suggestion adds a number or hazard word the surveyor never wrote.</summary>
         public static bool AddsFacts(string source, string suggestion)
         {
-            var have = Tokens(source).Select(Stem).ToHashSet();
-            return Tokens(suggestion).Select(Stem).Any(t =>
-                !have.Contains(t) && (Regex.IsMatch(t, @"\d") || HazardWords.Contains(t)));
+            // Split hyphenated words too, so "asbestos-containing" is caught.
+            static IEnumerable<string> Parts(string text) =>
+                Tokens(text).SelectMany(t => t.Split('-', StringSplitOptions.RemoveEmptyEntries).Append(t));
+            var have = Parts(source).Select(Stem).ToHashSet();
+            // Hazard words are checked before stemming ("asbestos" must not
+            // become "asbesto"), and also after it ("pcbs" -> "pcb").
+            return Parts(suggestion).Any(t =>
+                !have.Contains(Stem(t))
+                && (Regex.IsMatch(t, @"\d") || HazardWords.Contains(t) || HazardWords.Contains(Stem(t))));
         }
 
         /// <summary>"battery kept in engine room ..." -> "engine room ...".</summary>

@@ -135,6 +135,8 @@ namespace Survey_Certification_App.Services
             {
                 var aiObservation = Sentence(RemarkTextRules.Expand(Clean(ai.Observation)));
                 var aiCondition = Sentence(RemarkTextRules.Expand(Clean(ai.Condition)));
+                if (RemarkTextRules.IsFiller(aiObservation)) aiObservation = "";
+                if (RemarkTextRules.IsFiller(aiCondition)) aiCondition = "";
                 // A condition that only repeats the observation adds nothing.
                 if (aiCondition.Length > 0 && aiObservation.Length > 0
                     && RemarkTextRules.Coverage(aiCondition, aiObservation) >= 0.9)
@@ -148,10 +150,19 @@ namespace Survey_Certification_App.Services
                 }
 
                 // Put back every part the AI left out, in the surveyor's order.
-                var missing = findingParts.Concat(issuesInLocation)
-                    .Where(part => RemarkTextRules.Coverage(part, aiText) < 0.8)
-                    .Select(Sentence)
-                    .ToList();
+                var parts = findingParts.Concat(issuesInLocation).ToList();
+                var missingParts = parts.Where(part => RemarkTextRules.Coverage(part, aiText) < 0.8).ToList();
+                // If the AI reworded a part but lost a detail of it (a number,
+                // a code like S03), putting the part back would say the same
+                // thing twice. Use the surveyor's own parts instead.
+                if (aiText.Length > 0 && missingParts.Any(part => RemarkTextRules.Coverage(part, aiText) >= 0.4))
+                {
+                    aiText = "";
+                    aiObservation = "";
+                    aiCondition = "";
+                    missingParts = parts;
+                }
+                var missing = missingParts.Select(Sentence).ToList();
                 suggestedRemarks = string.Join(" ", missing.Concat(new[] { aiText }).Where(x => x.Length > 0));
 
                 // The labelled lines are exactly the parts of the Remarks
