@@ -36,6 +36,16 @@ namespace Survey_Certification_App.Services
             public bool AiFollowUpWithoutRecommendation { get; set; }
         }
 
+        public sealed class AreaInput
+        {
+            public int AreaId { get; set; }
+            public string? AreaName { get; set; }
+            /// <summary>Own area layout or an assigned machinery layout.</summary>
+            public bool HasOwnLayout { get; set; }
+            /// <summary>A common "Full GA layout" exists for the job (used when the area has none).</summary>
+            public bool HasCommonLayout { get; set; }
+        }
+
         public sealed class Issue
         {
             public string Level { get; set; } = "warning"; // problem | warning | info
@@ -71,8 +81,10 @@ namespace Survey_Certification_App.Services
             @"\b(no|not|nil|without)\s+(any\s+)?(asbestos|mercury|pcbs?|lead|cadmium|chromium|ods|hbcdd|pfos|tbt|radioactive|pbb|pbde|pcn|sccp)\b",
             RegexOptions.IgnoreCase);
 
-        public static Result Run(IReadOnlyList<CheckpointInput> checkpoints, int unreadClientRemarks)
+        public static Result Run(IReadOnlyList<CheckpointInput> checkpoints, int unreadClientRemarks,
+            IReadOnlyList<AreaInput>? areas = null)
         {
+            areas ??= Array.Empty<AreaInput>();
             var issues = new List<Issue>();
             void Add(string level, string rule, CheckpointInput? c, string message) => issues.Add(new Issue
             {
@@ -96,6 +108,24 @@ namespace Survey_Certification_App.Services
                 foreach (var (c, _) in group)
                     Add("problem", "duplicate-number", c,
                         $"Number {Clean(c.SampleNo).ToUpperInvariant()} is used on {group.Count()} checkpoints ({string.Join("; ", others)}).");
+            }
+
+            // Area layouts (only areas that have checkpoints).
+            var areasWithCheckpoints = checkpoints.Select(c => c.AreaId).ToHashSet();
+            var areaById = areas.ToDictionary(a => a.AreaId);
+            foreach (var area in areas.Where(a => areasWithCheckpoints.Contains(a.AreaId) && !a.HasOwnLayout))
+            {
+                var name = Clean(area.AreaName).Length > 0 ? Clean(area.AreaName) : $"Area {area.AreaId}";
+                issues.Add(new Issue
+                {
+                    Level = area.HasCommonLayout ? "warning" : "problem",
+                    Rule = "area-layout-missing",
+                    AreaId = area.AreaId,
+                    Label = $"Area: {name}",
+                    Message = area.HasCommonLayout
+                        ? "No layout uploaded for this area. Markings use the common Full GA layout."
+                        : "No layout uploaded for this area, so its checkpoints cannot be marked.",
+                });
             }
 
             foreach (var c in checkpoints)
@@ -125,24 +155,30 @@ namespace Survey_Certification_App.Services
                 else if (remarks.Length > 0 && (VagueRemarks.Contains(remarks.Trim(' ', '.')) || VagueWords.IsMatch(remarks)))
                     Add("warning", "vague-remarks", c, $"Remark \"{Short(remarks)}\" is vague or unconfirmed. Describe what was seen.");
 
+                // ---- Marking on the layout ----
+                if (c.MarkerCount == 0)
+                {
+                    var noLayout = areaById.TryGetValue(c.AreaId, out var a) && !a.HasOwnLayout && !a.HasCommonLayout;
+                    Add("problem", "not-marked", c, noLayout
+                        ? "Not marked on the layout (this area has no layout uploaded yet)."
+                        : "Not marked on the layout.");
+                }
+
                 // ---- Photos ----
+                var photoWarned = true;
                 if (isSample && c.PhotoCount == 0)
-                    Add("problem", "missing-photo", c, "Sample checkpoint has no photo.");
+                    Add("warning", "missing-photo", c, "Sample checkpoint has no photo.");
                 else if (result == "yes" && c.PhotoCount == 0)
                     Add("warning", "missing-photo", c, "Result is Yes, but no photo is attached.");
                 else if (result == "yes" && c.PhotosTickedForReport == 0)
                     Add("warning", "photo-not-ticked", c, "Result is Yes, but no photo is ticked for the report.");
+                else
+                    photoWarned = false;
 
-                // ---- Defect without support (photo / layout marker) ----
-                if (RemarkTextRules.HasDefect(allRemarks))
-                {
-                    var missing = new List<string>();
-                    if (c.PhotoCount == 0) missing.Add("no photo is attached");
-                    if (c.MarkerCount == 0) missing.Add("it is not marked on the layout");
-                    if (missing.Count > 0 && !(isSample && c.PhotoCount == 0))
-                        Add("warning", "defect-unsupported", c,
-                            $"Remarks describe a defect (\"{Short(DefectClause(allRemarks))}\"), but {string.Join(" and ", missing)}.");
-                }
+                // ---- Defect without a photo ----
+                if (c.PhotoCount == 0 && !photoWarned && RemarkTextRules.HasDefect(allRemarks))
+                    Add("warning", "defect-unsupported", c,
+                        $"Remarks describe a defect (\"{Short(DefectClause(allRemarks))}\"), but no photo is attached.");
 
                 // ---- Conflicting values ----
                 if (result == "yes" && !HasQuantity(c))
@@ -172,6 +208,7 @@ namespace Survey_Certification_App.Services
             var rowOf = checkpoints.ToDictionary(c => c.Id, c => c.SourceRowNumber ?? int.MaxValue);
             var sorted = issues
                 .OrderBy(i => order[i.Level])
+                .ThenBy(i => i.CheckpointId is null && i.AreaId is not null ? 0 : 1)
                 .ThenBy(i => i.CheckpointId is int id && rowOf.TryGetValue(id, out var row) ? row : int.MaxValue)
                 .ThenBy(i => i.CheckpointId ?? 0)
                 .ToList();

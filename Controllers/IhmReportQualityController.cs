@@ -65,6 +65,35 @@ namespace Survey_Certification_App.Controllers
                 .GroupBy(l => l.IhmCheckpointId)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(l => l.UsedAt).ThenByDescending(l => l.Id).First());
 
+            // Layouts per area, using the same rules as the area-layouts API:
+            // own "Area layout", or a "Machinery layout" assigned to the area;
+            // otherwise the job's common "Full GA layout" is used.
+            var areaRows = await _db.IhmAreas.AsNoTracking()
+                .Where(a => a.SurveyJobId == jobId)
+                .Select(a => new { a.Id, a.AreaName })
+                .ToListAsync(cancellationToken);
+            var layouts = await _db.IhmSamplingPhotos.AsNoTracking()
+                .Where(p => p.SurveyJobId == jobId && p.IhmCheckpointId == null)
+                .Select(p => new { p.IhmAreaId, p.Caption, p.AssignedAreaIds })
+                .ToListAsync(cancellationToken);
+            var areasWithOwnLayout = layouts
+                .Where(l => l.Caption == "Area layout" && l.IhmAreaId != null)
+                .Select(l => l.IhmAreaId!.Value)
+                .Concat(layouts
+                    .Where(l => l.IhmAreaId == null && l.Caption == "Machinery layout")
+                    .SelectMany(l => (l.AssignedAreaIds ?? "")
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(id => int.TryParse(id, out var v) ? v : 0)))
+                .ToHashSet();
+            var hasCommonLayout = layouts.Any(l => l.IhmAreaId == null && l.Caption == "Full GA layout");
+            var areas = areaRows.Select(a => new ReportQualityCheck.AreaInput
+            {
+                AreaId = a.Id,
+                AreaName = a.AreaName,
+                HasOwnLayout = areasWithOwnLayout.Contains(a.Id),
+                HasCommonLayout = hasCommonLayout,
+            }).ToList();
+
             var unreadClientRemarks = await _db.ReportClientRemarks.AsNoTracking()
                 .CountAsync(r => r.ReportType == "ihm" && r.ReportId == jobId && !r.IsRead, cancellationToken);
 
@@ -104,7 +133,7 @@ namespace Survey_Certification_App.Controllers
                 };
             }).ToList();
 
-            return Ok(ReportQualityCheck.Run(input, unreadClientRemarks));
+            return Ok(ReportQualityCheck.Run(input, unreadClientRemarks, areas));
         }
     }
 }
