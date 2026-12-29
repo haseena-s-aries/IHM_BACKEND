@@ -89,9 +89,9 @@ namespace Survey_Certification_App.Services
                     case "found":
                         facts.Found.Add(new FoundItem
                         {
-                            Material = Clean(c.HazardousMaterial) is { Length: > 0 } m ? m : "Hazardous material",
-                            Item = string.Join(", ", new[] { Clean(c.EquipmentName), Clean(c.Component) }.Where(x => x.Length > 0)) is { Length: > 0 } i ? i : "Item",
-                            Location = Clean(c.Location).Length > 0 ? Clean(c.Location) : Clean(c.AreaName),
+                            Material = Text(c.HazardousMaterial) is { Length: > 0 } m ? m : "Hazardous material",
+                            Item = string.Join(", ", new[] { Text(c.EquipmentName), Text(c.Component) }.Where(x => x.Length > 0)) is { Length: > 0 } i ? i : "Item",
+                            Location = Text(c.Location).Length > 0 ? Text(c.Location) : Text(c.AreaName),
                             Quantity = Quantity(c),
                             Kg = Kg(c),
                             Table = Clean(c.Table).ToUpperInvariant(),
@@ -308,6 +308,20 @@ namespace Survey_Certification_App.Services
         };
 
         private static string S(int n) => n == 1 ? "" : "s";
+
+        // Template placeholders left in the Excel, e.g. "Ref Gas (Mention type here)".
+        private static readonly Regex Placeholder = new(
+            @"\(?\s*mention\s+(the\s+)?type(\s+here)?\s*\)?",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>Cleans a value for display: removes template placeholders and stray punctuation.</summary>
+        public static string Text(string? value)
+        {
+            var t = Placeholder.Replace(value ?? "", " ");
+            t = Regex.Replace(t, @"\(\s*\)", " ");
+            t = Clean(t).Trim(',', ';', '-', ' ');
+            return t is "-" or "." ? "" : t;
+        }
 
         public static string Clean(string? value) => Regex.Replace((value ?? "").Trim(), @"\s+", " ");
 
