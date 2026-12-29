@@ -125,8 +125,32 @@ namespace Survey_Certification_App.Services
                 .GroupBy(l => l.IhmCheckpointId)
                 .Select(g => g.OrderByDescending(l => l.UsedAt).ThenByDescending(l => l.Id).First())
                 .Where(l => byId.TryGetValue(l.IhmCheckpointId, out var r) && Norm(r.Remarks) == Norm(l.SuggestedRemarks))
-                .Select(l => new ReportSummaryBuilder.UsedRecommendation { Label = byId[l.IhmCheckpointId].Sample_No, Text = l.Recommendation! })
+                .Select(l => new ReportSummaryBuilder.UsedRecommendation { CheckpointId = l.IhmCheckpointId, Label = byId[l.IhmCheckpointId].Sample_No, Text = l.Recommendation! })
                 .ToList();
+
+            // Recommendations approved by the surveyors come first and replace
+            // the remark-suggestion recommendation for the same checkpoint.
+            var approved = await _db.IhmCheckpointRecommendations.AsNoTracking()
+                .Where(r => r.SurveyJobId == jobId)
+                .Select(r => new { r.IhmCheckpointId, r.Action, r.Priority, r.RequiresFollowUp })
+                .ToListAsync(ct);
+            var approvedIds = approved.Select(a => a.IhmCheckpointId).ToHashSet();
+            var approvedList = approved
+                .Where(a => byId.ContainsKey(a.IhmCheckpointId))
+                .OrderBy(a => a.Priority == "High" ? 0 : a.Priority == "Medium" ? 1 : 2)
+                .ThenBy(a => rows.FindIndex(r => r.Id == a.IhmCheckpointId))
+                .Select(a => new ReportSummaryBuilder.UsedRecommendation
+                {
+                    CheckpointId = a.IhmCheckpointId,
+                    Label = string.Join(" ", new[]
+                    {
+                        byId[a.IhmCheckpointId].Sample_No,
+                        $"({a.Priority} priority{(a.RequiresFollowUp ? ", follow-up needed" : "")})",
+                    }.Where(x => !string.IsNullOrWhiteSpace(x))),
+                    Text = a.Action,
+                })
+                .ToList();
+            used = approvedList.Concat(used.Where(u => !approvedIds.Contains(u.CheckpointId))).ToList();
 
             var facts = ReportSummaryBuilder.CollectFacts(checkpoints, used);
             var quality = await _quality.RunAsync(jobId, ct);
