@@ -42,11 +42,11 @@ namespace Survey_Certification_App.Services
         {
             public bool Needed { get; set; }
             public string? Message { get; set; }
-            public RecommendationRules.Draft? Draft { get; set; }
+            public RecommendationRules.RecommendationDraft? Draft { get; set; }
             public string? Model { get; set; }
         }
 
-        public sealed class SaveRequest
+        public sealed class RecommendationSaveRequest
         {
             public string? Action { get; set; }
             public List<string>? Steps { get; set; }
@@ -55,7 +55,7 @@ namespace Survey_Certification_App.Services
             public bool IsAiAssisted { get; set; }
             public string? Model { get; set; }
             /// <summary>The AI draft as suggested (before edits), when AI was used.</summary>
-            public RecommendationRules.Draft? AiDraft { get; set; }
+            public RecommendationRules.RecommendationDraft? AiDraft { get; set; }
             /// <summary>The remarks the surveyor approved against (offline saves send this).</summary>
             public string? Remarks { get; set; }
             /// <summary>When it was approved on the phone (offline); server time is used if missing or in the future.</summary>
@@ -204,7 +204,7 @@ namespace Survey_Certification_App.Services
         }
 
         /// <summary>Saves (approves) the recommendation. Returns null when the checkpoint is not accessible.</summary>
-        public async Task<(RecommendationDto? dto, string? error)> SaveAsync(int checkpointId, SaveRequest request, CancellationToken ct)
+        public async Task<(RecommendationDto? dto, string? error)> SaveAsync(int checkpointId, RecommendationSaveRequest request, CancellationToken ct)
         {
             var cp = await CheckpointAsync(checkpointId, ct);
             if (cp is null) return (null, null);

@@ -11,7 +11,7 @@ namespace Survey_Certification_App.Services
         public static readonly string[] Priorities = { "High", "Medium", "Low" };
         public const int MaxSteps = 6;
 
-        public sealed class Draft
+        public sealed class RecommendationDraft
         {
             public string Action { get; set; } = "";
             public List<string> Steps { get; set; } = new();
@@ -33,7 +33,7 @@ namespace Survey_Certification_App.Services
         /// Keeps only the parts of the AI answer that add no number or hazard
         /// missing from <paramref name="source"/>. Returns null when nothing usable is left.
         /// </summary>
-        public static Draft? Check(string source, string? action, IEnumerable<string?>? steps, string? priority, bool requiresFollowUp)
+        public static RecommendationDraft? Check(string source, string? action, IEnumerable<string?>? steps, string? priority, bool requiresFollowUp)
         {
             var cleanAction = Sentence(action);
             if (cleanAction.Length < 8 || RemarkTextRules.AddsFacts(source, cleanAction)) cleanAction = "";
@@ -48,7 +48,7 @@ namespace Survey_Certification_App.Services
             if (cleanAction.Length == 0 && cleanSteps.Count == 0) return null;
             if (cleanAction.Length == 0) cleanAction = cleanSteps[0];
 
-            return new Draft
+            return new RecommendationDraft
             {
                 Action = cleanAction,
                 Steps = cleanSteps,
