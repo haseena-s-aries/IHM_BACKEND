@@ -224,11 +224,11 @@ namespace Survey_Certification_App.Services
             return row;
         }
 
-        /// <summary>"IMO 1234567", without doubling the prefix when it is already stored.</summary>
+        /// <summary>"IMO : value", showing the IMO number exactly as stored.</summary>
         public static string? ImoLabel(string? imo)
         {
-            var v = Regex.Replace((imo ?? "").Trim(), @"^IMO[\s:.\-]*", "", RegexOptions.IgnoreCase);
-            return v.Length == 0 ? null : $"IMO {v}";
+            var v = (imo ?? "").Trim();
+            return v.Length == 0 ? null : $"IMO : {v}";
         }
 
         public byte[] BuildPdf(JobInfo job, IhmReportSummary summary, string? reviewedBy, bool includePending)
@@ -251,7 +251,7 @@ namespace Survey_Certification_App.Services
                 {
                     job.VesselName,
                     ImoLabel(job.ImoNumber),
-                    string.IsNullOrWhiteSpace(job.JobNumber) ? null : $"Job {job.JobNumber}",
+                    string.IsNullOrWhiteSpace(job.JobNumber) ? null : $"Job : {job.JobNumber.Trim()}",
                     job.SurveyDate?.ToString("dd MMM yyyy"),
                 }.Where(x => !string.IsNullOrWhiteSpace(x)));
                 if (title.Length > 0) document.Add(new Paragraph(title).SetFontSize(11).SetFontColor(muted).SetMarginTop(0));
