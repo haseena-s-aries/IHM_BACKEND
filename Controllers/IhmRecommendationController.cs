@@ -20,14 +20,14 @@ namespace Survey_Certification_App.Controllers
             _logger = logger;
         }
 
-        public sealed class SuggestRequest
+        public sealed class RecommendationSuggestRequest
         {
             public string? Remarks { get; set; }
             public string? LocationRemarks { get; set; }
         }
 
         [HttpPost("checkpoints/{checkpointId:int}/recommendation/suggest")]
-        public async Task<IActionResult> Suggest(int checkpointId, [FromBody] SuggestRequest? request, CancellationToken ct)
+        public async Task<IActionResult> Suggest(int checkpointId, [FromBody] RecommendationSuggestRequest? request, CancellationToken ct)
         {
             if (!_service.CanEdit) return Forbid();
             try
@@ -65,7 +65,7 @@ namespace Survey_Certification_App.Controllers
         }
 
         [HttpPut("checkpoints/{checkpointId:int}/recommendation")]
-        public async Task<IActionResult> Save(int checkpointId, [FromBody] IhmRecommendationService.SaveRequest request, CancellationToken ct)
+        public async Task<IActionResult> Save(int checkpointId, [FromBody] IhmRecommendationService.RecommendationSaveRequest request, CancellationToken ct)
         {
             if (!_service.CanEdit) return Forbid();
             var (dto, error) = await _service.SaveAsync(checkpointId, request, ct);

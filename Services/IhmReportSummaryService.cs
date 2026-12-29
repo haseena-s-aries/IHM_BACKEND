@@ -54,7 +54,7 @@ namespace Survey_Certification_App.Services
             public DateTime? SurveyDate { get; set; }
         }
 
-        public sealed class Draft
+        public sealed class ReportSummaryDraft
         {
             public string KeyFindings { get; set; } = "";
             public string Recommendations { get; set; } = "";
@@ -176,7 +176,7 @@ namespace Survey_Certification_App.Services
         };
 
         /// <summary>Builds a new draft (not saved). Falls back to the plain summary if the AI is unavailable.</summary>
-        public async Task<Draft> GenerateAsync(int jobId, CancellationToken ct)
+        public async Task<ReportSummaryDraft> GenerateAsync(int jobId, CancellationToken ct)
         {
             var (facts, quality) = await LoadFactsAsync(jobId, ct);
             var plain = ReportSummaryBuilder.Plain(facts, quality);
@@ -188,7 +188,7 @@ namespace Survey_Certification_App.Services
                 string? Get(string name) => root.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
                 var (summary, overviewOk, recsOk) = ReportSummaryBuilder.WithAi(facts, quality, Get("overview"), Get("recommendations"));
                 var ai = overviewOk || recsOk;
-                return new Draft
+                return new ReportSummaryDraft
                 {
                     KeyFindings = summary.KeyFindings,
                     Recommendations = summary.Recommendations,
@@ -203,7 +203,7 @@ namespace Survey_Certification_App.Services
             {
                 if (ct.IsCancellationRequested) throw;
                 _logger.LogWarning(ex, "AI report summary unavailable for job {JobId}", jobId);
-                return new Draft
+                return new ReportSummaryDraft
                 {
                     KeyFindings = plain.KeyFindings,
                     Recommendations = plain.Recommendations,
@@ -221,7 +221,7 @@ namespace Survey_Certification_App.Services
             await _db.users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
 
         public async Task<IhmReportSummary> SaveAsync(int jobId, string? keyFindings, string? recommendations,
-            string? pendingActions, Draft? generated, CancellationToken ct)
+            string? pendingActions, ReportSummaryDraft? generated, CancellationToken ct)
         {
             static string? Trim(string? v, int max) => string.IsNullOrWhiteSpace(v) ? null : (v.Trim().Length > max ? v.Trim()[..max] : v.Trim());
             var row = await _db.IhmReportSummaries.FirstOrDefaultAsync(s => s.SurveyJobId == jobId, ct);

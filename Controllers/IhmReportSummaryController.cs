@@ -52,17 +52,17 @@ namespace Survey_Certification_App.Controllers
             return Ok(await _summary.GenerateAsync(jobId, ct));
         }
 
-        public sealed class SaveRequest
+        public sealed class ReportSummarySaveRequest
         {
             public string? KeyFindings { get; set; }
             public string? Recommendations { get; set; }
             public string? PendingActions { get; set; }
             /// <summary>The draft as generated, when the text came from "Generate".</summary>
-            public IhmReportSummaryService.Draft? Generated { get; set; }
+            public IhmReportSummaryService.ReportSummaryDraft? Generated { get; set; }
         }
 
         [HttpPut("jobs/{jobId:int}/report-summary")]
-        public async Task<IActionResult> Save(int jobId, [FromBody] SaveRequest request, CancellationToken ct)
+        public async Task<IActionResult> Save(int jobId, [FromBody] ReportSummarySaveRequest request, CancellationToken ct)
         {
             if (!_summary.CanEdit) return Forbid();
             if (await _summary.GetJobAsync(jobId, ct) is null) return NotFound("Job not found.");
