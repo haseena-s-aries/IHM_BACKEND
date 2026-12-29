@@ -44,6 +44,7 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<Survey_Certification_App.Services.AccessScopeService>();
 builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportQualityService>();
 builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportSummaryService>();
+builder.Services.AddScoped<Survey_Certification_App.Services.IhmRecommendationService>();
 // AI suggestions for checkpoint remarks, from a self-hosted Ollama server.
 builder.Services.AddHttpClient<Survey_Certification_App.Services.OllamaRemarkSuggestionService>(client =>
 {
@@ -351,6 +352,34 @@ using (var scope = app.Services.CreateScope())
                 ON dbo.IhmAiRemarkSuggestionLogs(IhmCheckpointId);
             CREATE INDEX IX_IhmAiRemarkSuggestionLogs_SurveyJobId
                 ON dbo.IhmAiRemarkSuggestionLogs(SurveyJobId);
+        END
+
+        IF OBJECT_ID('dbo.IhmCheckpointRecommendations', 'U') IS NULL
+        BEGIN
+            CREATE TABLE dbo.IhmCheckpointRecommendations
+            (
+                Id INT IDENTITY(1,1) NOT NULL
+                    CONSTRAINT PK_IhmCheckpointRecommendations PRIMARY KEY,
+                IhmCheckpointId INT NOT NULL,
+                SurveyJobId INT NOT NULL,
+                Action NVARCHAR(MAX) NOT NULL,
+                Steps NVARCHAR(MAX) NULL,
+                Priority NVARCHAR(10) NOT NULL CONSTRAINT DF_IhmCheckpointRecommendations_Priority DEFAULT 'Medium',
+                RequiresFollowUp BIT NOT NULL CONSTRAINT DF_IhmCheckpointRecommendations_RequiresFollowUp DEFAULT 0,
+                IsAiAssisted BIT NOT NULL CONSTRAINT DF_IhmCheckpointRecommendations_IsAiAssisted DEFAULT 0,
+                Model NVARCHAR(100) NULL,
+                AiDraftJson NVARCHAR(MAX) NULL,
+                RemarksAtApproval NVARCHAR(MAX) NULL,
+                ApprovedByUserId INT NULL,
+                ApprovedAt DATETIME2 NOT NULL,
+                UpdatedAt DATETIME2 NOT NULL,
+                CONSTRAINT FK_IhmCheckpointRecommendations_IhmCheckpoints_IhmCheckpointId
+                    FOREIGN KEY (IhmCheckpointId) REFERENCES dbo.IhmCheckpoints(Id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX UX_IhmCheckpointRecommendations_IhmCheckpointId
+                ON dbo.IhmCheckpointRecommendations(IhmCheckpointId);
+            CREATE INDEX IX_IhmCheckpointRecommendations_SurveyJobId
+                ON dbo.IhmCheckpointRecommendations(SurveyJobId);
         END
 
         IF OBJECT_ID('dbo.IhmReportSummaries', 'U') IS NULL

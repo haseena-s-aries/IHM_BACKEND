@@ -32,6 +32,7 @@ namespace Survey_Certification_App.Services
         /// <summary>A recommendation that a surveyor used from an AI remark suggestion.</summary>
         public sealed class UsedRecommendation
         {
+            public int CheckpointId { get; set; }
             public string? Label { get; set; }
             public string Text { get; set; } = "";
         }
@@ -70,7 +71,7 @@ namespace Survey_Certification_App.Services
 
         private const int MaxItemsPerMaterial = 6;
         private const int MaxAreaNames = 8;
-        private const int MaxRecommendationLines = 8;
+        private const int MaxRecommendationLines = 12;
 
         public static Facts CollectFacts(IReadOnlyList<CheckpointInput> checkpoints, IReadOnlyList<UsedRecommendation> used)
         {

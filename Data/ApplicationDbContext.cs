@@ -51,6 +51,7 @@ namespace Survey_Certification_App.Data
         public DbSet<IhmSamplingPhoto> IhmSamplingPhotos { get; set; }
         public DbSet<IhmAiRemarkSuggestionLog> IhmAiRemarkSuggestionLogs { get; set; }
         public DbSet<IhmReportSummary> IhmReportSummaries { get; set; }
+        public DbSet<IhmCheckpointRecommendation> IhmCheckpointRecommendations { get; set; }
         public DbSet<Vessel> Vessels { get; set; }
 
         public DbSet<IhmReportInfo> IhmReportInfos { get; set; }
