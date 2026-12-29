@@ -224,6 +224,13 @@ namespace Survey_Certification_App.Services
             return row;
         }
 
+        /// <summary>"IMO : value", showing the IMO number exactly as stored.</summary>
+        public static string? ImoLabel(string? imo)
+        {
+            var v = (imo ?? "").Trim();
+            return v.Length == 0 ? null : $"IMO : {v}";
+        }
+
         public byte[] BuildPdf(JobInfo job, IhmReportSummary summary, string? reviewedBy, bool includePending)
         {
             var navy = new DeviceRgb(13, 41, 69);
@@ -243,8 +250,8 @@ namespace Survey_Certification_App.Services
                 var title = string.Join("  |  ", new[]
                 {
                     job.VesselName,
-                    string.IsNullOrWhiteSpace(job.ImoNumber) ? null : $"IMO {job.ImoNumber}",
-                    string.IsNullOrWhiteSpace(job.JobNumber) ? null : $"Job {job.JobNumber}",
+                    ImoLabel(job.ImoNumber),
+                    string.IsNullOrWhiteSpace(job.JobNumber) ? null : $"Job : {job.JobNumber.Trim()}",
                     job.SurveyDate?.ToString("dd MMM yyyy"),
                 }.Where(x => !string.IsNullOrWhiteSpace(x)));
                 if (title.Length > 0) document.Add(new Paragraph(title).SetFontSize(11).SetFontColor(muted).SetMarginTop(0));
