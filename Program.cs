@@ -42,6 +42,8 @@ builder.Services.AddDbContext<ApplicationDbContext>(opts =>
 // ------------------------------------------------------
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<Survey_Certification_App.Services.AccessScopeService>();
+builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportQualityService>();
+builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportSummaryService>();
 // AI suggestions for checkpoint remarks, from a self-hosted Ollama server.
 builder.Services.AddHttpClient<Survey_Certification_App.Services.OllamaRemarkSuggestionService>(client =>
 {
@@ -349,6 +351,29 @@ using (var scope = app.Services.CreateScope())
                 ON dbo.IhmAiRemarkSuggestionLogs(IhmCheckpointId);
             CREATE INDEX IX_IhmAiRemarkSuggestionLogs_SurveyJobId
                 ON dbo.IhmAiRemarkSuggestionLogs(SurveyJobId);
+        END
+
+        IF OBJECT_ID('dbo.IhmReportSummaries', 'U') IS NULL
+        BEGIN
+            CREATE TABLE dbo.IhmReportSummaries
+            (
+                Id INT IDENTITY(1,1) NOT NULL
+                    CONSTRAINT PK_IhmReportSummaries PRIMARY KEY,
+                SurveyJobId INT NOT NULL,
+                KeyFindings NVARCHAR(MAX) NULL,
+                Recommendations NVARCHAR(MAX) NULL,
+                PendingActions NVARCHAR(MAX) NULL,
+                GeneratedDraftJson NVARCHAR(MAX) NULL,
+                Source NVARCHAR(20) NOT NULL CONSTRAINT DF_IhmReportSummaries_Source DEFAULT 'manual',
+                IsAiAssisted BIT NOT NULL CONSTRAINT DF_IhmReportSummaries_IsAiAssisted DEFAULT 0,
+                Model NVARCHAR(100) NULL,
+                GeneratedAt DATETIME2 NULL,
+                GeneratedByUserId INT NULL,
+                UpdatedAt DATETIME2 NOT NULL,
+                UpdatedByUserId INT NULL
+            );
+            CREATE UNIQUE INDEX UX_IhmReportSummaries_SurveyJobId
+                ON dbo.IhmReportSummaries(SurveyJobId);
         END
 
         IF OBJECT_ID('dbo.IhmCheckpointSubmissions', 'U') IS NULL

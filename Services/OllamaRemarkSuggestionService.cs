@@ -45,6 +45,37 @@ namespace Survey_Certification_App.Services
             _logger.LogInformation("Ollama warm-up for {Model}: {Status}", _model, (int)response.StatusCode);
         }
 
+        /// <summary>
+        /// One chat request that must answer with JSON matching <paramref name="schema"/>.
+        /// Returns the JSON text. Used by other AI features (e.g. report summary).
+        /// </summary>
+        public async Task<string> ChatJsonAsync(string system, string user, object schema, int maxTokens,
+            CancellationToken cancellationToken)
+        {
+            var body = new
+            {
+                model = _model,
+                stream = false,
+                keep_alive = _keepAlive,
+                format = schema,
+                options = new { temperature = 0.1, num_ctx = 2048, num_predict = maxTokens },
+                messages = new object[]
+                {
+                    new { role = "system", content = system },
+                    new { role = "user", content = user },
+                },
+            };
+            using var payload = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            using var response = await _http.PostAsync("api/chat", payload, cancellationToken);
+            var raw = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Ollama returned {Status}: {Body}", (int)response.StatusCode, raw);
+                throw new RemarkSuggestionUnavailableException("The AI service returned an error.");
+            }
+            return JsonDocument.Parse(raw).RootElement.GetProperty("message").GetProperty("content").GetString() ?? "";
+        }
+
         public async Task<RemarkSuggestionResponse> SuggestAsync(
             RemarkSuggestionRequest request,
             CancellationToken cancellationToken)
