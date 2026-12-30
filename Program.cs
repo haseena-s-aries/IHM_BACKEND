@@ -53,6 +53,16 @@ builder.Services.AddHttpClient<Survey_Certification_App.Services.OllamaRemarkSug
     client.Timeout = TimeSpan.FromSeconds(
         int.TryParse(builder.Configuration["Ollama:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 60);
 });
+// Translation of remarks in any language to English (Google Gemini API).
+builder.Services.AddHttpClient<Survey_Certification_App.Services.GeminiTranslationService>(client =>
+{
+    var baseUrl = builder.Configuration["Gemini:BaseUrl"];
+    client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl)
+        ? "https://generativelanguage.googleapis.com/"
+        : baseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(
+        int.TryParse(builder.Configuration["Gemini:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 30);
+});
 // Load the AI model into memory when the backend starts (and keep it there),
 // so the first "AI suggestion" tap does not wait for the model to load.
 builder.Services.AddHostedService<Survey_Certification_App.Services.OllamaWarmUpService>();
