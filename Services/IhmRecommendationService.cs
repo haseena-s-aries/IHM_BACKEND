@@ -102,8 +102,10 @@ namespace Survey_Certification_App.Services
             "You draft a recommendation for a defect found during a ship survey. Use ONLY the surveyor's remarks and the item details given. " +
             "Never add a hazardous material, number, measurement, location or part that is not in the input. " +
             "action: one sentence with the required corrective action. " +
-            "steps: 2 to 5 short inspection or repair steps, in order, each a short instruction without numbering. " +
-            "priority: High for safety risks, leaks, damaged hazardous materials or loose/broken parts; Medium for corrosion, cracks or damaged coating; Low for minor or cosmetic issues. " +
+            "steps: 2 to 5 short inspection or repair steps, in order, each a short instruction without numbering. Steps are actions only: never write field names or values such as priority or requiresFollowUp in a step. " +
+            "priority: High only for an active safety risk (leak, fire or electrical risk, crumbling or damaged hazardous material); " +
+            "Medium for damage that needs repair (corrosion, cracks, torn insulation, damaged coating or packing); " +
+            "Low for small or cosmetic issues (a broken cover, a missing label, minor paint damage). " +
             "requiresFollowUp: true when a later inspection or check is needed.";
 
         private static readonly object Schema = new
@@ -154,7 +156,8 @@ namespace Survey_Certification_App.Services
                 : new List<string?>();
             var follow = root.TryGetProperty("requiresFollowUp", out var f) && f.ValueKind == JsonValueKind.True;
 
-            var draft = RecommendationRules.Check(source, Str("action"), steps, Str("priority"), follow);
+            var foundHazard = found ? ReportSummaryBuilder.Text(cp.HazardousMaterial) : null;
+            var draft = RecommendationRules.Check(source, Str("action"), steps, Str("priority"), follow, foundHazard);
             if (draft is null)
             {
                 _logger.LogInformation("AI recommendation rejected for checkpoint {Id}: {Json}", checkpointId, json);
