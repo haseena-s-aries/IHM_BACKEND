@@ -411,6 +411,10 @@ namespace Survey_Certification_App.Services
         public FindingDetails Finding { get; set; } = new();
         public string Model { get; set; } = "";
         public bool AiAssisted { get; set; } = true;
+        /// <summary>Input language when the text was translated to English first (e.g. "Malayalam").</summary>
+        public string TranslatedFrom { get; set; } = "";
+        /// <summary>Note for the surveyor (e.g. part of a translation left out for safety).</summary>
+        public string Notice { get; set; } = "";
     }
 
     public class LocationDetails
