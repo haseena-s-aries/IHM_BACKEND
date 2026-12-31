@@ -146,7 +146,7 @@ namespace Survey_Certification_App.Services
             foreach (var (pattern, material) in KnownMaterials)
                 if (Regex.IsMatch(lower, pattern)) { f.Material = material; break; }
 
-            if (Regex.IsMatch(lower, @"pending action|not marked|missing (photo|layout|quantit|sample)|quality|unmarked|incomplete"))
+            if (Regex.IsMatch(lower, @"pending action|not marked|unmarked|marking|layout|not uploaded|missing (photo|layout|quantit|sample|number|marker)|without (a )?(photo|quantity|number)|no (photo|quantity|sample number)|quality|incomplete|not decided"))
                 f.Target = "pending";
             else if (Regex.IsMatch(lower, @"recommendation|follow[- ]?up|priority|\bopen\b"))
                 f.Target = "recommendations";

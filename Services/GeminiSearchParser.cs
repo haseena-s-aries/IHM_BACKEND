@@ -32,7 +32,7 @@ namespace Survey_Certification_App.Services
             "Data that can be searched: vessels and survey jobs; checkpoints (equipment, component, location, area, hazardous material, " +
             "result of check, surveyor remarks); approved recommendations (action, priority High/Medium/Low, follow-up needed); " +
             "and pending actions (internal to-dos such as checkpoints not marked on the layout, missing photos, missing quantities). " +
-            "Fill only what the question asks; use an empty string for anything not asked. Never invent vessel names or numbers. " +
+            "Fill only what the question asks; use an empty string for anything not asked (allowed values: result found/notFound/below/empty; priority High/Medium/Low; followUp yes/no; sampleType S/V). Never invent vessel names or numbers. " +
             "target: 'recommendations' when asking about recommendations, actions to take, priorities or open/follow-up items; " +
             "'pending' for pending actions, missing or incomplete survey work; 'reports' when only asking for vessels, jobs or reports " +
             "with no condition on checkpoints; otherwise 'checkpoints'. " +
@@ -54,13 +54,13 @@ namespace Survey_Certification_App.Services
                 target = new { type = "STRING", @enum = new[] { "checkpoints", "recommendations", "pending", "reports" } },
                 keywords = new { type = "ARRAY", items = new { type = "STRING" } },
                 material = new { type = "STRING" },
-                result = new { type = "STRING", @enum = new[] { "", "found", "notFound", "below", "empty" } },
-                priority = new { type = "STRING", @enum = new[] { "", "High", "Medium", "Low" } },
-                followUp = new { type = "STRING", @enum = new[] { "", "yes", "no" } },
+                result = new { type = "STRING" },
+                priority = new { type = "STRING" },
+                followUp = new { type = "STRING" },
                 vessel = new { type = "STRING" },
                 jobNumber = new { type = "STRING" },
                 area = new { type = "STRING" },
-                sampleType = new { type = "STRING", @enum = new[] { "", "S", "V" } },
+                sampleType = new { type = "STRING" },
                 from = new { type = "STRING" },
                 to = new { type = "STRING" },
             },

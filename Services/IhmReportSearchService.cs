@@ -112,7 +112,7 @@ namespace Survey_Certification_App.Services
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    _logger.LogInformation("AI search parse unavailable, using rules: {Message}", ex.Message);
+                    _logger.LogWarning("AI search parse unavailable, using rules: {Message}", ex.Message);
                     filters = ReportSearch.ParseWithRules(question, today);
                     var names = await _access.FilterJobs(_db.SurveyJobs.AsNoTracking().Where(j => j.ModuleType == SurveyModuleType.IhmSurvey))
                         .Where(j => j.VesselName != null && j.VesselName != "")
