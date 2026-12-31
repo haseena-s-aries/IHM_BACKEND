@@ -67,6 +67,9 @@ namespace Survey_Certification_App.Services
             public bool Usable { get; set; } = true;
             public string? UnusableReason { get; set; }
             public List<Finding> Findings { get; set; } = new();
+            /// <summary>Refused because the photo did not match the checkpoint name (not an image-quality problem).</summary>
+            [System.Text.Json.Serialization.JsonIgnore]
+            public bool ContentMismatch { get; set; }
         }
 
         public sealed class CheckResult
@@ -92,7 +95,9 @@ namespace Survey_Certification_App.Services
             "For each finding give: type (one of the list), area (where in the photo, short, e.g. 'lower ladder section', 'pipe flange on the left'), " +
             "confidence (High, Medium or Low). Do not guess what material something is made of and never name hazardous materials " +
             "(asbestos, PCB, lead, mercury, etc.). Do not report normal wear-free surfaces, shadows, reflections or dirt as defects. " +
-            "If a photo is too dark, blurry, too far or does not show the equipment, set usable=false with a short reason and no findings. " +
+            "Set usable=false ONLY when the image itself is too dark, too blurry or too far away to see any surface; give a short reason and no findings. " +
+            "Never mark a photo unusable because it shows different equipment than the checkpoint name, shows sample bags, labels, tools or hands: " +
+            "check whatever equipment and surfaces are visible. The checkpoint name is only a hint for wording and may not match the photo. " +
             "Photos are numbered in the order given, starting at 1.";
 
         private static readonly object Schema = new
@@ -177,6 +182,35 @@ namespace Survey_Certification_App.Services
                 generationConfig,
             };
 
+            var result = await SendAsync(body, sent, ct);
+            // The checkpoint name is only a hint. If the model still refused a photo
+            // because it "does not show the equipment", ask again without it.
+            if (result.Photos.Any(p => p.ContentMismatch))
+            {
+                parts.RemoveAt(0);
+                var retry = await SendAsync(new
+                {
+                    systemInstruction = body.systemInstruction,
+                    contents = new[] { new { role = "user", parts } },
+                    generationConfig,
+                }, sent, ct);
+                for (var i = 0; i < result.Photos.Count && i < retry.Photos.Count; i++)
+                    if (result.Photos[i].ContentMismatch) result.Photos[i] = retry.Photos[i];
+                result = Rebuild(result);
+            }
+            foreach (var p in result.Photos.Where(p => p.ContentMismatch))
+            {
+                p.ContentMismatch = false;
+                p.UnusableReason = "The AI could not check this photo. Please review it yourself.";
+            }
+            result = Rebuild(result);
+            result.Skipped = skipped;
+            result.Model = Model;
+            return result;
+        }
+
+        private async Task<CheckResult> SendAsync(object body, IReadOnlyList<PhotoInput> sent, CancellationToken ct)
+        {
             using var message = new HttpRequestMessage(HttpMethod.Post, $"v1beta/models/{Uri.EscapeDataString(Model)}:generateContent")
             {
                 Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
@@ -201,11 +235,12 @@ namespace Survey_Certification_App.Services
             var answer = ExtractText(doc.RootElement)
                 ?? throw new RemarkSuggestionUnavailableException("The AI photo check returned no answer. Please try again.");
             using var parsed = JsonDocument.Parse(answer);
-            var result = Build(parsed.RootElement, sent);
-            result.Skipped = skipped;
-            result.Model = Model;
-            return result;
+            return Build(parsed.RootElement, sent);
         }
+
+        private static readonly Regex Mismatch = new(
+            @"(does not|doesn't|do not|not)\s+(show|contain|depict|match)|requested|specified|different equipment|wrong equipment|not the (equipment|checkpoint)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex Hazard = new(
             @"\b(asbestos|pcb|polychlorinated|mercury|lead|cadmium|chromium|ods|cfc|hcfc|halon|tbt|tributyl|pfos|hbcdd|sccp|pbb|pbde|radioactive|arsenic|toxic|hazardous)\b",
@@ -221,8 +256,6 @@ namespace Survey_Certification_App.Services
                     if (p.TryGetProperty("number", out var n) && n.TryGetInt32(out var num) && !byNumber.ContainsKey(num))
                         byNumber[num] = p;
 
-            var remarkParts = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < sent.Count; i++)
             {
                 var pr = new PhotoResult { PhotoId = sent[i].PhotoId, Number = i + 1 };
@@ -232,6 +265,7 @@ namespace Survey_Certification_App.Services
                 if (!pr.Usable)
                 {
                     var reason = Str(p, "unusableReason");
+                    pr.ContentMismatch = Mismatch.IsMatch(reason);
                     pr.UnusableReason = Hazard.IsMatch(reason) || reason.Length == 0 ? "The photo is not clear enough to check." : Cap(reason);
                     continue;
                 }
@@ -253,20 +287,29 @@ namespace Survey_Certification_App.Services
                         Text = area.Length > 0 ? $"Possible {phrase} detected on the {LowerFirst(area)}." : $"Possible {phrase} detected.",
                     };
                     pr.Findings.Add(finding);
-                    if (conf != "Low")
-                    {
-                        var part = area.Length > 0 ? $"Possible {phrase} on the {LowerFirst(area)}" : $"Possible {phrase}";
-                        if (seen.Add(part)) remarkParts.Add(part);
-                    }
                 }
             }
 
+            return Rebuild(result);
+        }
+
+        /// <summary>Summary and suggested remark from the per-photo results.</summary>
+        public static CheckResult Rebuild(CheckResult result)
+        {
+            var remarkParts = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in result.Photos.SelectMany(p => p.Findings).Where(f => f.Confidence != "Low"))
+            {
+                var phrase = TypePhrase(f.Type);
+                var part = f.Area.Length > 0 ? $"Possible {phrase} on the {LowerFirst(f.Area)}" : $"Possible {phrase}";
+                if (seen.Add(part)) remarkParts.Add(part);
+            }
             var withFindings = result.Photos.Where(p => p.Findings.Count > 0).ToList();
             var unusable = result.Photos.Count(p => !p.Usable);
             if (withFindings.Count == 0)
             {
                 result.Summary = unusable == result.Photos.Count
-                    ? "The photos are not clear enough to check. Please take clearer photos closer to the equipment."
+                    ? "The AI could not check these photos (see each photo below). Please review them yourself or take clearer photos."
                     : "No obvious defect is visible in these photos. The images should still be reviewed by the surveyor.";
             }
             else
