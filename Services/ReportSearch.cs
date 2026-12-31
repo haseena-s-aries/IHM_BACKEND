@@ -48,6 +48,8 @@ namespace Survey_Certification_App.Services
             public string? Area { get; set; }
             /// <summary>S (sample) | V (visual)</summary>
             public string? SampleType { get; set; }
+            /// <summary>Checkpoint field that must be empty: remarks | locationRemarks.</summary>
+            public string? EmptyField { get; set; }
             /// <summary>Kind of pending action (see PendingTypes), e.g. notMarked.</summary>
             public string? PendingType { get; set; }
             /// <summary>Survey date range, yyyy-MM-dd.</summary>
@@ -62,7 +64,7 @@ namespace Survey_Certification_App.Services
             [System.Text.Json.Serialization.JsonIgnore]
             public bool HasCheckpointFilters =>
                 Keywords.Count > 0 || Material != null || Result != null || Priority != null
-                || FollowUp != null || Area != null || SampleType != null;
+                || FollowUp != null || Area != null || SampleType != null || EmptyField != null;
         }
 
         // ---------------------------------------------------------------- validation
@@ -111,6 +113,12 @@ namespace Survey_Certification_App.Services
                 JobNumber = Short(Regex.Replace(f.JobNumber ?? "", @"^\s*job\s*[:#]?\s*", "", RegexOptions.IgnoreCase), 40),
                 Area = Short(f.Area, 60),
                 SampleType = sample,
+                EmptyField = (f.EmptyField ?? "").Trim().ToLowerInvariant() switch
+                {
+                    "remarks" => "remarks",
+                    "locationremarks" or "location remarks" or "siteremarks" or "site remarks" => "locationRemarks",
+                    _ => null,
+                },
                 PendingType = PendingTypes.Keys.FirstOrDefault(k => string.Equals(k, (f.PendingType ?? "").Trim(), StringComparison.OrdinalIgnoreCase)),
                 From = from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 To = to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -118,7 +126,14 @@ namespace Survey_Certification_App.Services
             // Asking for priority or open items means recommendations.
             if (clean.Target == "checkpoints" && (clean.Priority != null || clean.FollowUp != null))
                 clean.Target = "recommendations";
-            if (clean.PendingType != null) { clean.Target = "pending"; clean.Keywords.Clear(); }
+            // Empty remarks fields are a checkpoint search (covers every checkpoint, not only Done ones).
+            if (clean.EmptyField != null)
+            {
+                if (clean.PendingType == "remarks") clean.PendingType = null;
+                if (clean.PendingType == null && clean.Target == "pending") clean.Target = "checkpoints";
+                clean.Keywords.RemoveAll(k => Regex.IsMatch(k, @"^(empty|blank|remarks?|location|site|missing|without)$"));
+            }
+            if (clean.PendingType != null) { clean.Target = "pending"; clean.Keywords.Clear(); clean.EmptyField = null; }
             if (clean.Target == "reports" && clean.HasCheckpointFilters) clean.Target = "checkpoints";
             return clean;
         }
@@ -168,7 +183,11 @@ namespace Survey_Certification_App.Services
             else if (Regex.IsMatch(lower, @"recommendation|follow[- ]?up|priority|\bopen\b"))
                 f.Target = "recommendations";
 
-            f.PendingType =
+            f.EmptyField =
+                Regex.IsMatch(lower, @"(empty|blank|no|without|missing) (location|site) remark|(location|site) remarks? (is |are )?(empty|blank|missing)") ? "locationRemarks"
+                : Regex.IsMatch(lower, @"(empty|blank|without|missing) remark|\bno remark|remarks? (is |are )?(empty|blank|missing)") ? "remarks"
+                : null;
+            f.PendingType = f.EmptyField != null ? null :
                 Regex.IsMatch(lower, @"layout (is )?not uploaded|no layout|layout missing|without (a )?layout|missing layout") ? "noLayout"
                 : Regex.IsMatch(lower, @"not marked|unmarked|no mark|without mark|marking (is )?missing") ? "notMarked"
                 : Regex.IsMatch(lower, @"(no|without|missing) (\w+ )?(photo|image|picture)|photo(s)? (not|missing)|not ticked") ? "noPhoto"
@@ -179,6 +198,11 @@ namespace Survey_Certification_App.Services
                 : Regex.IsMatch(lower, @"(no|without|missing|empty|vague) remark") ? "remarks"
                 : null;
             if (f.PendingType != null) f.Target = "pending";
+            if (f.PendingType != "notDecided")
+            {
+                var vis = Regex.IsMatch(lower, @"\bvisual"); var smp = Regex.IsMatch(lower, @"\bsamples?\b|\bsampling\b");
+                if (vis != smp) f.SampleType = vis ? "V" : "S";
+            }
 
             if (Regex.IsMatch(lower, @"\bopen\b|follow[- ]?up (needed|required)|needs? follow[- ]?up|pending recommendation")) f.FollowUp = true;
             var pr = Regex.Match(lower, @"\b(high|medium|low)[- ]priority|priority[: ]+(high|medium|low)\b");
@@ -349,6 +373,8 @@ namespace Survey_Certification_App.Services
                 if (f.Result != null && !ResultMatches(c.CheckResult, f.Result)) continue;
                 if (f.SampleType == "S" && !IsSample(c)) continue;
                 if (f.SampleType == "V" && !IsVisual(c)) continue;
+                if (f.EmptyField == "remarks" && !string.IsNullOrWhiteSpace(c.Remarks)) continue;
+                if (f.EmptyField == "locationRemarks" && !string.IsNullOrWhiteSpace(c.LocationRemarks)) continue;
                 if (f.Area != null && !MatchesKeywords(string.Join(" ", c.AreaName, c.Location, c.LocationRemarks),
                         Regex.Split(f.Area.ToLowerInvariant(), @"\s+").Where(w => w.Length > 1).ToList())) continue;
                 if (f.Keywords.Count > 0 && !MatchesKeywords(SearchText(c), f.Keywords)) continue;
@@ -413,6 +439,7 @@ namespace Survey_Certification_App.Services
             if (f.Area != null) list.Add("Area: " + f.Area);
             if (f.SampleType != null) list.Add(f.SampleType == "S" ? "Samples" : "Visual");
             if (f.PendingType != null) list.Add(PendingTypes[f.PendingType].Label);
+            if (f.EmptyField != null) list.Add(f.EmptyField == "remarks" ? "Remarks empty" : "Location remarks empty");
             if (f.From != null || f.To != null) list.Add($"Date: {f.From ?? "…"} to {f.To ?? "…"}");
             return list;
         }

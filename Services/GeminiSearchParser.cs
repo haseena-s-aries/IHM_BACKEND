@@ -48,6 +48,9 @@ namespace Survey_Certification_App.Services
             "noPhoto (missing or unticked photos), noQuantity (missing quantity), sampleNumber (missing or duplicate sample/visual number), " +
             "notDecided (sample or visual not decided), noResult (result of check missing), remarks (remarks missing or vague). " +
             "When pendingType is set, leave keywords empty. " +
+            "emptyField: 'remarks' or 'locationRemarks' when asking for checkpoints whose remarks or location (site) remarks are empty; " +
+            "then use target checkpoints and no pendingType (pendingType remarks is only for vague remarks). " +
+            "Sample or visual words (e.g. 'visual without photos') go in sampleType, also for pending actions. " +
             "from/to: survey date range as yyyy-MM-dd, using today's date for words " +
             "like last month or this year.";
 
@@ -67,10 +70,11 @@ namespace Survey_Certification_App.Services
                 area = new { type = "STRING" },
                 sampleType = new { type = "STRING" },
                 pendingType = new { type = "STRING" },
+                emptyField = new { type = "STRING" },
                 from = new { type = "STRING" },
                 to = new { type = "STRING" },
             },
-            required = new[] { "target", "keywords", "material", "result", "priority", "followUp", "vessel", "jobNumber", "area", "sampleType", "pendingType", "from", "to" },
+            required = new[] { "target", "keywords", "material", "result", "priority", "followUp", "vessel", "jobNumber", "area", "sampleType", "pendingType", "emptyField", "from", "to" },
         };
 
         public async Task<ReportSearch.Filters> ParseAsync(string question, DateTime today, CancellationToken ct)
@@ -155,6 +159,7 @@ namespace Survey_Certification_App.Services
                 Area = Str("area"),
                 SampleType = Str("sampleType"),
                 PendingType = Str("pendingType"),
+                EmptyField = Str("emptyField"),
                 From = Str("from"),
                 To = Str("to"),
             });
