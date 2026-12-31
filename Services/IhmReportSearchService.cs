@@ -171,9 +171,15 @@ namespace Survey_Certification_App.Services
                         if (checked_ >= MaxPendingJobs) { response.Truncated = true; break; }
                         checked_++;
                         var quality = await _quality.RunAsync(job.Id, ct);
-                        var areaOf = await _db.IhmCheckpoints.AsNoTracking().Where(c => c.SurveyJobId == job.Id)
-                            .Select(c => new { c.Id, c.IhmAreaId }).ToDictionaryAsync(c => c.Id, c => c.IhmAreaId, ct);
-                        var issues = ReportSearch.MatchIssues(filters, quality.Issues)
+                        var cps = await _db.IhmCheckpoints.AsNoTracking().Where(c => c.SurveyJobId == job.Id)
+                            .Select(c => new ReportSearch.CheckpointRow { Id = c.Id, AreaId = c.IhmAreaId, SampleNo = c.Sample_No, SamplingCheck = c.SamplingCheck, VisualCheck = c.VisualCheck })
+                            .ToDictionaryAsync(c => c.Id, ct);
+                        var areaOf = cps.ToDictionary(c => c.Key, c => c.Value.AreaId);
+                        // "Visual without photos": keep only issues of that kind of checkpoint.
+                        bool TypeOk(ReportQualityCheck.Issue i) => filters.SampleType == null
+                            || (i.CheckpointId is int id && cps.TryGetValue(id, out var cp)
+                                && (filters.SampleType == "S" ? ReportSearch.IsSample(cp) : ReportSearch.IsVisual(cp)));
+                        var issues = ReportSearch.MatchIssues(filters, quality.Issues).Where(TypeOk)
                             .OrderBy(i => i.Level == "problem" ? 0 : 1)
                             .Select(i => new Item
                             {
