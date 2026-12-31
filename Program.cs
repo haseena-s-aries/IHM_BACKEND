@@ -43,6 +43,7 @@ builder.Services.AddDbContext<ApplicationDbContext>(opts =>
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<Survey_Certification_App.Services.AccessScopeService>();
 builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportQualityService>();
+builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportSearchService>();
 builder.Services.AddScoped<Survey_Certification_App.Services.IhmReportSummaryService>();
 builder.Services.AddScoped<Survey_Certification_App.Services.IhmRecommendationService>();
 // AI suggestions for checkpoint remarks, from a self-hosted Ollama server.
@@ -65,6 +66,15 @@ builder.Services.AddHttpClient<Survey_Certification_App.Services.GeminiPhotoChec
 });
 // Translation of remarks in any language to English (Google Gemini API).
 builder.Services.AddHttpClient<Survey_Certification_App.Services.GeminiTranslationService>(client =>
+{
+    var baseUrl = builder.Configuration["Gemini:BaseUrl"];
+    client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl)
+        ? "https://generativelanguage.googleapis.com/"
+        : baseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(
+        int.TryParse(builder.Configuration["Gemini:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 30);
+});
+builder.Services.AddHttpClient<Survey_Certification_App.Services.GeminiSearchParser>(client =>
 {
     var baseUrl = builder.Configuration["Gemini:BaseUrl"];
     client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl)
