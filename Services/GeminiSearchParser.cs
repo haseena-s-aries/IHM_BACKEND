@@ -43,7 +43,12 @@ namespace Survey_Certification_App.Services
             "When a material is asked about without saying it is absent, use result 'found'. " +
             "priority: High, Medium or Low. followUp: 'yes' for open recommendations or follow-up needed, 'no' for closed/no follow-up. " +
             "vessel: vessel name or 7-digit IMO number if given. jobNumber: if given. area: area or location (e.g. engine room, accommodation). " +
-            "sampleType: 'S' for samples, 'V' for visual checks. from/to: survey date range as yyyy-MM-dd, using today's date for words " +
+            "sampleType: 'S' for samples, 'V' for visual checks. " +
+            "pendingType (only for pending actions, else empty): notMarked (checkpoints not marked on the layout), noLayout (areas with no layout uploaded), " +
+            "noPhoto (missing or unticked photos), noQuantity (missing quantity), sampleNumber (missing or duplicate sample/visual number), " +
+            "notDecided (sample or visual not decided), noResult (result of check missing), remarks (remarks missing or vague). " +
+            "When pendingType is set, leave keywords empty. " +
+            "from/to: survey date range as yyyy-MM-dd, using today's date for words " +
             "like last month or this year.";
 
         private static readonly object Schema = new
@@ -61,10 +66,11 @@ namespace Survey_Certification_App.Services
                 jobNumber = new { type = "STRING" },
                 area = new { type = "STRING" },
                 sampleType = new { type = "STRING" },
+                pendingType = new { type = "STRING" },
                 from = new { type = "STRING" },
                 to = new { type = "STRING" },
             },
-            required = new[] { "target", "keywords", "material", "result", "priority", "followUp", "vessel", "jobNumber", "area", "sampleType", "from", "to" },
+            required = new[] { "target", "keywords", "material", "result", "priority", "followUp", "vessel", "jobNumber", "area", "sampleType", "pendingType", "from", "to" },
         };
 
         public async Task<ReportSearch.Filters> ParseAsync(string question, DateTime today, CancellationToken ct)
@@ -148,6 +154,7 @@ namespace Survey_Certification_App.Services
                 JobNumber = Str("jobNumber"),
                 Area = Str("area"),
                 SampleType = Str("sampleType"),
+                PendingType = Str("pendingType"),
                 From = Str("from"),
                 To = Str("to"),
             });

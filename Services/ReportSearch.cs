@@ -14,6 +14,19 @@ namespace Survey_Certification_App.Services
         public static readonly string[] Results = { "found", "notFound", "below", "empty" };
         public static readonly string[] Priorities = { "High", "Medium", "Low" };
 
+        /// <summary>Kinds of pending action, mapped to the report quality check rules.</summary>
+        public static readonly Dictionary<string, (string Label, string[] Rules)> PendingTypes = new()
+        {
+            ["notMarked"] = ("Not marked on layout", new[] { "not-marked" }),
+            ["noLayout"] = ("Layout not uploaded", new[] { "area-layout-missing" }),
+            ["noPhoto"] = ("Missing photo", new[] { "missing-photo", "photo-not-ticked" }),
+            ["noQuantity"] = ("Missing quantity", new[] { "no-quantity" }),
+            ["sampleNumber"] = ("Sample/visual number", new[] { "no-number", "duplicate-number" }),
+            ["notDecided"] = ("S/V not decided", new[] { "not-decided" }),
+            ["noResult"] = ("Result missing", new[] { "no-result" }),
+            ["remarks"] = ("Remarks missing or vague", new[] { "missing-remarks", "vague-remarks" }),
+        };
+
         public sealed class Filters
         {
             /// <summary>checkpoints | recommendations | pending | reports</summary>
@@ -35,6 +48,8 @@ namespace Survey_Certification_App.Services
             public string? Area { get; set; }
             /// <summary>S (sample) | V (visual)</summary>
             public string? SampleType { get; set; }
+            /// <summary>Kind of pending action (see PendingTypes), e.g. notMarked.</summary>
+            public string? PendingType { get; set; }
             /// <summary>Survey date range, yyyy-MM-dd.</summary>
             public string? From { get; set; }
             public string? To { get; set; }
@@ -96,12 +111,14 @@ namespace Survey_Certification_App.Services
                 JobNumber = Short(Regex.Replace(f.JobNumber ?? "", @"^\s*job\s*[:#]?\s*", "", RegexOptions.IgnoreCase), 40),
                 Area = Short(f.Area, 60),
                 SampleType = sample,
+                PendingType = PendingTypes.Keys.FirstOrDefault(k => string.Equals(k, (f.PendingType ?? "").Trim(), StringComparison.OrdinalIgnoreCase)),
                 From = from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 To = to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             };
             // Asking for priority or open items means recommendations.
             if (clean.Target == "checkpoints" && (clean.Priority != null || clean.FollowUp != null))
                 clean.Target = "recommendations";
+            if (clean.PendingType != null) { clean.Target = "pending"; clean.Keywords.Clear(); }
             if (clean.Target == "reports" && clean.HasCheckpointFilters) clean.Target = "checkpoints";
             return clean;
         }
@@ -150,6 +167,18 @@ namespace Survey_Certification_App.Services
                 f.Target = "pending";
             else if (Regex.IsMatch(lower, @"recommendation|follow[- ]?up|priority|\bopen\b"))
                 f.Target = "recommendations";
+
+            f.PendingType =
+                Regex.IsMatch(lower, @"layout (is )?not uploaded|no layout|layout missing|without (a )?layout|missing layout") ? "noLayout"
+                : Regex.IsMatch(lower, @"not marked|unmarked|no mark|without mark|marking (is )?missing") ? "notMarked"
+                : Regex.IsMatch(lower, @"(no|without|missing) (\w+ )?(photo|image|picture)|photo(s)? (not|missing)|not ticked") ? "noPhoto"
+                : Regex.IsMatch(lower, @"(no|without|missing) (\w+ )?quantit|quantit\w* (missing|empty)") ? "noQuantity"
+                : Regex.IsMatch(lower, @"(no|without|missing|duplicate) (sample |visual )?number|number (missing|not entered)") ? "sampleNumber"
+                : Regex.IsMatch(lower, @"not decided|undecided") ? "notDecided"
+                : Regex.IsMatch(lower, @"(no|without|missing) result|result (missing|empty)") ? "noResult"
+                : Regex.IsMatch(lower, @"(no|without|missing|empty|vague) remark") ? "remarks"
+                : null;
+            if (f.PendingType != null) f.Target = "pending";
 
             if (Regex.IsMatch(lower, @"\bopen\b|follow[- ]?up (needed|required)|needs? follow[- ]?up|pending recommendation")) f.FollowUp = true;
             var pr = Regex.Match(lower, @"\b(high|medium|low)[- ]priority|priority[: ]+(high|medium|low)\b");
@@ -339,12 +368,15 @@ namespace Survey_Certification_App.Services
         /// <summary>Pending actions from the report quality check that match the filters.</summary>
         public static IEnumerable<ReportQualityCheck.Issue> MatchIssues(Filters f, IEnumerable<ReportQualityCheck.Issue> issues)
         {
+            var rules = f.PendingType != null && PendingTypes.TryGetValue(f.PendingType, out var t) ? t.Rules : null;
             foreach (var i in issues)
             {
                 if (i.Level == "info") continue;
+                if (rules != null && !rules.Contains(i.Rule)) continue;
                 var text = i.Label + " " + i.Message;
                 if (f.Area != null && !MatchesKeywords(text, Regex.Split(f.Area.ToLowerInvariant(), @"\s+").Where(w => w.Length > 1).ToList())) continue;
-                if (f.Keywords.Count > 0 && !MatchesKeywords(text, f.Keywords)) continue;
+                // The kind already says what is wanted; keywords then only add noise.
+                if (rules == null && f.Keywords.Count > 0 && !MatchesKeywords(text, f.Keywords)) continue;
                 yield return i;
             }
         }
@@ -380,6 +412,7 @@ namespace Survey_Certification_App.Services
             if (f.JobNumber != null) list.Add("Job: " + f.JobNumber);
             if (f.Area != null) list.Add("Area: " + f.Area);
             if (f.SampleType != null) list.Add(f.SampleType == "S" ? "Samples" : "Visual");
+            if (f.PendingType != null) list.Add(PendingTypes[f.PendingType].Label);
             if (f.From != null || f.To != null) list.Add($"Date: {f.From ?? "…"} to {f.To ?? "…"}");
             return list;
         }
