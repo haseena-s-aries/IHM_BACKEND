@@ -53,6 +53,16 @@ builder.Services.AddHttpClient<Survey_Certification_App.Services.OllamaRemarkSug
     client.Timeout = TimeSpan.FromSeconds(
         int.TryParse(builder.Configuration["Ollama:TimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 60);
 });
+// AI check of checkpoint photos for visible defects (Google Gemini API).
+builder.Services.AddHttpClient<Survey_Certification_App.Services.GeminiPhotoCheckService>(client =>
+{
+    var baseUrl = builder.Configuration["Gemini:BaseUrl"];
+    client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(baseUrl)
+        ? "https://generativelanguage.googleapis.com/"
+        : baseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(
+        int.TryParse(builder.Configuration["Gemini:PhotoTimeoutSeconds"], out var seconds) && seconds > 0 ? seconds : 90);
+});
 // Translation of remarks in any language to English (Google Gemini API).
 builder.Services.AddHttpClient<Survey_Certification_App.Services.GeminiTranslationService>(client =>
 {
