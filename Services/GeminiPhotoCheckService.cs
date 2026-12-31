@@ -314,9 +314,16 @@ namespace Survey_Certification_App.Services
             }
             else
             {
-                var lines = withFindings.SelectMany(p => p.Findings.Select(f =>
-                    $"{f.Text.TrimEnd('.')} (photo {p.Number}, {f.Confidence.ToLowerInvariant()} confidence)."));
-                result.Summary = string.Join(" ", lines.Take(6)) + " The images should be reviewed by the surveyor.";
+                // Short overview only; each finding is listed once, under its photo.
+                var all = withFindings.SelectMany(p => p.Findings).ToList();
+                var types = all.Select(f => TypePhrase(f.Type)).Distinct().ToList();
+                var typeText = types.Count == 1 ? types[0]
+                    : string.Join(", ", types.Take(types.Count - 1)) + " and " + types[^1];
+                var high = all.Count(f => f.Confidence == "High");
+                var photos = withFindings.Count == 1 ? $"photo {withFindings[0].Number}" : $"{withFindings.Count} photos";
+                var counts = $"{all.Count} possible issue{(all.Count == 1 ? "" : "s")}" + (high > 0 ? $", {high} high confidence" : "");
+                result.Summary = $"Possible {typeText} found in {photos} ({counts}). " +
+                    "Details are listed under each photo below. The images should be reviewed by the surveyor.";
             }
             result.SuggestedRemark = remarkParts.Count == 0 ? "" : string.Join(". ", remarkParts.Take(6)) + ".";
             return result;
